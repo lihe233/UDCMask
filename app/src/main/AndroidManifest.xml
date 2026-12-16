@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 悬浮窗通道 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 前台服务保活 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!--
+      看门狗用精确闹钟。
+      Android 12+ 禁止应用在后台启动前台服务，豁免名单里明确有一条是「应用调用了精确闹钟
+      来完成用户请求的操作」；非精确闹钟不在名单里。12 / 13 安装即授予；14+ 需要用户在
+      「闹钟和提醒」里打开，拿不到时 Watchdog 会自动退回非精确闹钟，功能不受影响。
+    -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- 仅 Root / ADB / Shizuku 授予时才生效：用于免手动开启无障碍、下发配置给 LSPosed 模块 -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <!--
+      相机实测位置：真开前置相机只是为了让屏下区域关像素变黑，好让用户卡四条辅助线。
+      不拍照、不录像、不保存任何画面；没有前置相机的设备也能装（required=false）。
+    -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 声明 CAMERA 权限会让系统默认把 camera 当必需特性；显式关掉，没相机的设备也能装 -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.front"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.screen.portrait"
+        android:required="false" />
+
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="org.lsposed.manager" />
+        <package android:name="org.lsposed.lspatch" />
+        <!-- 引导页「支持作者」：装了对应客户端时直接跳 App 主页（Android 11+ 需声明可见性） -->
+        <package android:name="tv.danmaku.bili" />
+        <package android:name="tv.danmaku.bilibilihd" />
+        <package android:name="com.bilibili.app.in" />
+        <package android:name="com.github.android" />
+    </queries>
+
+    <application
+        android:name=".App"
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme">
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|uiMode"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 相机实测位置：全屏前置预览 + 四条辅助线，只测量不拍照 -->
+        <activity
+            android:name=".ui.MeasureActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|uiMode"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/MeasureTheme" />
+
+        <!-- 通道 A：前台服务 + TYPE_APPLICATION_OVERLAY -->
+        <service
+            android:name=".service.MaskService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="持续显示屏幕色差补偿遮罩，用于屏下摄像头区域的显示均匀性校正" />
+        </service>
+
+        <!-- 通道 B：无障碍服务 + TYPE_ACCESSIBILITY_OVERLAY -->
+        <service
+            android:name=".service.MaskAccessibilityService"
+            android:exported="true"
+            android:label="@string/acc_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!--
+          开机 / 升级后拉起遮罩。
+          只保留真正能收到的三个：
+            · BOOT_COMPLETED          开机完成（需解锁后才会派发）
+            · MY_PACKAGE_REPLACED     覆盖安装
+            · USER_PRESENT            用户解锁 —— 用来补 LOCKED_BOOT_COMPLETED 的缺口：
+              LOCKED_BOOT_COMPLETED 只派发给 directBootAware 的组件，而我们的配置存在
+              凭据加密存储里、开机未解锁时读不到，声明了也收不到，属于死声明；
+              SCREEN_ON 是运行时注册才能收的广播，静态声明同样收不到。
+        -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.USER_PRESENT" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".service.WatchdogReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".service.NotificationActionReceiver"
+            android:exported="false" />
+
+        <!-- 只读配置出口：给 LSPosed 模块（运行在 SystemUI）读取实时配置 -->
+        <provider
+            android:name=".MaskProvider"
+            android:authorities="com.udcmask.app.mask"
+            android:exported="true"
+            android:grantUriPermissions="false" />
+
+        <!--
+          LSPosed 模块声明：本 APK 既是能打开的 App，也能被 LSPosed 当模块启用。
+          assets/xposed_init 指向 com.udcmask.xposed.SystemUIMaskHook。
+          不装 LSPosed 时这几条 meta-data 完全没有副作用，只是普通数据。
+        -->
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="把屏下摄像头色差遮罩画进 SystemUI，不受清理后台影响；配置由本 App 实时提供。" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="93" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
+    </application>
+</manifest>

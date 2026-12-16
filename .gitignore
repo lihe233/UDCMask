@@ -1,0 +1,25 @@
+# ---- Gradle / 构建产物 ----
+.gradle/
+build/
+*/build/
+**/build/
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# ---- 本地环境（路径/密码，绝不入库） ----
+local.properties
+keystore.properties
+*.jks
+*.keystore
+
+# ---- 产物 ----
+dist/
+*.apk
+*.aab
+
+# ---- 系统 ----
+.DS_Store
+Thumbs.db

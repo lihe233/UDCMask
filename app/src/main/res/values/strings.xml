@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">屏下遮罩</string>
+    <string name="acc_label">屏下遮罩 · 无障碍通道</string>
+    <string name="acc_desc">在屏下摄像头位置绘制一层可精确到 0.5 像素的色差补偿遮罩。仅用于本机屏幕显示校正，不读取、不上传任何屏幕内容。</string>
+
+    <string name="notif_channel">遮罩运行状态</string>
+    <string name="notif_channel_desc">保持遮罩持续显示所需的常驻通知</string>
+    <string name="notif_title">屏下遮罩运行中</string>
+    <string name="notif_text">点按打开校准界面</string>
+</resources>
