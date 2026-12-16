@@ -26,8 +26,9 @@ import kotlin.math.roundToInt
  *
  * 横轴是**这块实际发光的 Y = 系统亮度 × f(底色)**，不是单纯的亮度滑条值：
  * 同一屏幕亮度下，白底和黑底的发光差几倍，混在一个横坐标上就永远对不上。
- * 左端不给 (0,0) 锚点 —— 面板最暗也有 1/255 的发光，那是平台不是 0；
- * 画面纯黑（子像素全灭）导致的 α→0 归 [DarkScene] 暗场抑制，两条轴各管一件事。
+ * 左端不给**人为的** (0,0) 锚点 —— 面板最暗也有 1/255 的发光，那是平台不是 0；
+ * 但用户真在「黑」这一档记过就用它当实测锚点。常驻运行期画面纯黑（子像素全灭）
+ * 导致的 α→0 仍归 [DarkScene] 暗场抑制，两条轴各管一件事。
  *
  * 运行时：`α = 主页 α × k(Y)`，在基准发光量处 k=1，
  * 所以它只在用户手调的那个值上下跟随，不会把遮罩整体加浓。
@@ -188,7 +189,7 @@ object DualCurve {
         // 同一批数据无论当前画面是什么颜色，生成出来的曲线必须逐字节相同。
         val dsAll = ChannelCalib.demands(list)
         // 优先用中性档（亮度曲线的主角）的亮度；没有中性档才退回全部样本
-        val neutralB = dsAll.filter { it.gray && !DarkScene.isOff(it.bg) }
+        val neutralB = dsAll.filter { it.gray }
             .mapNotNull { d ->
                 brightOf[d.bg and 0xFFFFFF]?.takeIf { it.isFinite() }?.let { axisOf(it, d.bg) }
             }
@@ -215,8 +216,8 @@ object DualCurve {
         // 统一补偿色：后面「光强口径」反解 α 要用它当遮罩色，所以先定下来
         val srcColor = rec?.let { if (it.base != 0) it.base else fallbackColor } ?: fallbackColor
 
-        // 中性档：屏幕亮度 → 需要多浓
-        val neutrals = ds.filter { it.gray && !DarkScene.isOff(it.bg) }
+        // 中性档：屏幕亮度 → 需要多浓（纯黑档也在内：它是灰阶最暗的一档，同样要校）
+        val neutrals = ds.filter { it.gray }
         val neutRaw = neutrals.mapNotNull { d ->
             val b = brightOf[d.bg and 0xFFFFFF] ?: Float.NaN
             if (!b.isFinite()) null else Triple(axisOf(b, d.bg), d.eff.coerceIn(0f, 1f), d)
@@ -231,10 +232,10 @@ object DualCurve {
 
         // 「需要多浓」折线。
         //
-        // **不再加 (0,0) 锚点**：横轴是系统屏幕亮度，而亮度调到最低也不是全黑
-        // （面板仍有最低发光，SCREEN_BRIGHTNESS 也只到 1/255）。把它当 0 会让
-        // 最低亮度下遮罩被算得接近透明。真正的「零补偿」是画面纯黑（子像素全灭），
-        // 那件事由 DarkScene 暗场抑制单独负责，不该混进亮度轴。
+        // **不加人为的 (0,0) 锚点**：横轴是屏幕亮度时，亮度调到最低也不是全黑
+        // （面板仍有最低发光，SCREEN_BRIGHTNESS 也只到 1/255），凭空塞一个 0 会让
+        // 最低亮度下遮罩被算得接近透明。但**用户真在纯黑档记过**就照用 —— 那是实测，
+        // 不是假设（见下面 neededAnchored）。
         // ---- 光强口径：先把每档 α 换算成"实际还剩多少光"，再在 ρ 空间取平均 ----
         //
         // 为什么不能直接对 α 取平均：同样 α=50% 的黑遮罩，压在 #FFFFFF 上剩光 21.6%，
@@ -274,6 +275,13 @@ object DualCurve {
             // 光强口径没凑够（底色太暗/全被量化吃掉）：退回 α 直接插值，但把话说清楚
             neededRaw
         }
+        // 纯黑档（Y=0）：光强口径在这里无定义（relY=0，ρ 算不出），所以它进不了
+        // neededRho；而这一档是用户实打实调出来的，直接用它记的 α 当曲线最暗端的锚点。
+        // α 口径（neededRaw）里本来就带着这一档，不需要再补。
+        val blackEff = neutRaw.firstOrNull { DarkScene.isOff(it.third.bg) }?.second
+        val neededAnchored = if (blackEff != null && needed.none { it.first <= 1e-4f }) {
+            (needed + (0f to blackEff)).sortedBy { it.first }
+        } else needed
         // 公共 α 只有**一个来源**：`ChannelCalib.recommend()` 算出的 `alpha2`
         // （= 量化后的 max(e)，唯一能同时满足三通道的 α）。
         // 这里只负责按这个 α 挂曲线，绝不再自算第二套 α。
@@ -286,7 +294,7 @@ object DualCurve {
         val finalRgb = IntArray(3) { channel(compColor, it) }
         // 补偿色的实际残余：按补偿色（不是 recommend 的折中色）逐档算一遍
         // 同 ChannelCalib：没有实测合成色的点不参与 ΔE（否则一定得 0.00，是自证）
-        val compDE = list.filter { !DarkScene.isOff(it.bg) && it.hasMeasurement() }.map { s ->
+        val compDE = list.filter { it.hasMeasurement() }.map { s ->
             ColorCompare.deltaE(ChannelCalib.forward(s.bg, compColor, baseTarget), s.observed())
         }
         val compMean = if (compDE.isEmpty()) Float.NaN else compDE.average().toFloat()
@@ -329,9 +337,9 @@ object DualCurve {
         // 亮度只贡献倍率 —— α(Y) = 公共 α × [中性档在 Y 处需要多浓 / 在基准 Y 处需要多浓]，
         // 基准发光量处正好 1 倍，不会把曲线顶回白色那一档的 90%。
         val lRef = refB
-        val atRef = yAtX(needed, lRef).coerceAtLeast(1e-4f)
+        val atRef = yAtX(neededAnchored, lRef).coerceAtLeast(1e-4f)
         val scale = (baseTarget / atRef).coerceIn(1e-4f, 20f)
-        val absAt = { x: Float -> (yAtX(needed, x) * scale).coerceIn(0f, 1f) }
+        val absAt = { x: Float -> (yAtX(neededAnchored, x) * scale).coerceIn(0f, 1f) }
         // 遮罩色只有一份：逐通道口径由公共 α 反解，纯黑口径就是纯黑（compColor 已解好）。
         // 颜色不再随亮度变，所以曲线里每个点存的都是这同一份。
         val fixedColor = uni?.color ?: fallbackColor
@@ -598,7 +606,8 @@ object DualCurve {
                     if (p.hi - p.lo > 0.01f) "（带 ${pct(p.lo)}~${pct(p.hi)}）" else ""
             }
             append(if (pts.isEmpty()) "  （暂无灰阶档）\n" else "$pts\n")
-            append("  注：纯黑内容 Y=0；Y=0 时「画面纯黑 → α=0」由暗场抑制单独负责，曲线不做零锚点。\n")
+            append("  注：纯黑内容 Y=0；记过纯黑档时它就是曲线最暗端的实测锚点，" +
+                "没记过则由暗场抑制单独负责（曲线不凭空加零锚点）。\n")
             when {
                 !brightnessAvailable -> append(
                     "亮度不可用 → 整组置灰降级，曲线不生效，遮罩固定用 α ${pct(baseAlpha)}。",

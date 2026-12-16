@@ -14,10 +14,6 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
-import android.hardware.camera2.CaptureResult
-import android.hardware.camera2.TotalCaptureResult
-import android.graphics.ImageFormat
-import android.media.ImageReader
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -39,7 +35,6 @@ import android.widget.TextView
 import android.widget.Toast
 import com.udcmask.app.MaskState
 import com.udcmask.core.MaskConfig
-import com.udcmask.core.ScreenLum
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -73,18 +68,6 @@ class MeasureActivity : Activity() {
      */
     private lateinit var coverView: View
     private lateinit var previewToggle: TextView
-    /** 测光按钮 + 读数（屏幕实发光强，见 [measureLux]） */
-    private lateinit var luxBtn: TextView
-    private lateinit var luxResult: TextView
-    @Volatile
-    private var luxBusy = false
-    /** 测光请求序号：超时/取消后作废旧会话的回调，避免污染下一次测光 */
-    @Volatile
-    private var luxSeq = 0
-    @Volatile
-    private var luxTimeout: Runnable? = null
-    @Volatile
-    private var yuvReader: ImageReader? = null
     /** true = 盖住画面（默认）；false = 透出相机实况，用于"盖住后看不见黑块"的机型 */
     private var previewHidden = true
     private lateinit var hint: TextView
@@ -120,8 +103,6 @@ class MeasureActivity : Activity() {
     private var appliedRect: RectF? = null
 
     private var previewSize: Size? = null
-    /** 当前用的相机 id：测光要重新查这台机器的输出尺寸能力 */
-    private var cameraId: String? = null
     /** 页面是否仍希望相机打开：closeCamera 后迟到的 openCamera 回调据此自行关闭 */
     @Volatile
     private var cameraWanted = false
@@ -216,7 +197,7 @@ class MeasureActivity : Activity() {
 
     private fun goFullscreen() {
         try {
-            window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+            window.setBackgroundDrawable(ColorDrawable(BACKDROP_DARK))
             window.statusBarColor = Color.TRANSPARENT
             window.navigationBarColor = Color.TRANSPARENT
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -293,7 +274,7 @@ class MeasureActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14f), dp(12f), dp(14f), dp(14f))
             background = GradientDrawable().apply {
-                setColor(0xF2000000.toInt())
+                setColor(0xF2262C35.toInt())
                 cornerRadii = floatArrayOf(
                     dpx(18f), dpx(18f), dpx(18f), dpx(18f),
                     0f, 0f, 0f, 0f,
@@ -314,15 +295,12 @@ class MeasureActivity : Activity() {
         panel.addView(title, LinearLayout.LayoutParams(-1, -2))
 
         hint = TextView(this).apply {
-            text = "前置相机是真的开着（不拍照、不保存画面），只为让屏下那块屏关像素、变纯黑。\n" +
-                "画面已盖住，只留浅灰底 —— 黑块是像素被物理关掉，App 盖不住它。\n" +
-                "对准方法：把线往黑块里推。线落到黑块上会变成纯黑、中间断一截；" +
-                "断掉/接上的那一格就是边界，比目测对齐准一个数量级。\n" +
-                "套用范围取四条线内侧（不含线本身那 1px），并会把羽化归零，保证边缘不超出框。\n" +
-                "盖上后反而看不见黑块（少数机型是软件涂黑的），点下面「画面」切回实况。\n" +
-                "测量期间常驻遮罩会临时关闭（否则会盖住黑块），退出本页自动恢复。"
+            text = "① 真开前置相机（不拍照）让屏下区域变黑\n" +
+                "② 选中一条线，用下方 −/+ 推到黑块边缘\n" +
+                "③ 四条线贴好后点「套用到遮罩」，退出本页生效\n" +
+                "盖住后反而看不到黑块时点「看实况」；测量期间遮罩会临时关闭，退出自动恢复。"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTextColor(0xFFAEB8C7.toInt())
+            setTextColor(0xFFC3CBD8.toInt())
             setLineSpacing(dp(2f).toFloat(), 1f)
         }
         panel.addView(hint, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5f) })
@@ -332,7 +310,7 @@ class MeasureActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setTextColor(0xFFE8ECF3.toInt())
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            background = roundRect(0xFF262A32.toInt(), dpx(9f))
+            background = roundRect(0xFF343B46.toInt(), dpx(9f))
             setPadding(dp(12f), dp(7f), dp(12f), dp(7f))
             isClickable = true
             setOnClickListener {
@@ -340,38 +318,10 @@ class MeasureActivity : Activity() {
                 applyPreviewMode()
             }
         }
-        // 画面显隐 / 测光 并排：都是"对当前这屏做一件事"，放一行省地方
-        val toggleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        toggleRow.addView(
+        panel.addView(
             previewToggle,
-            LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8f) },
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(7f) },
         )
-        luxBtn = TextView(this).apply {
-            text = "测一次屏幕光"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setTextColor(0xFFE8ECF3.toInt())
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            background = roundRect(0xFF3A2E22.toInt(), dpx(9f))
-            setPadding(dp(12f), dp(7f), dp(12f), dp(7f))
-            isClickable = true
-            setOnClickListener { measureLux() }
-        }
-        toggleRow.addView(luxBtn, LinearLayout.LayoutParams(-2, -2))
-        panel.addView(toggleRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7f) })
-
-        luxResult = TextView(this).apply {
-            text = "可选：让屏下模组读这块屏这一刻实际发了多少光（锁 AE，读整帧中位数）。" +
-                "亮度曲线本身**不依赖**它 —— 曲线是按灰阶编码 + 系统亮度算的。\n" +
-                "这里只用来交叉验证：同一档亮度测两次、或跟算法算出的剩光比例对一对，" +
-                "看看公式和真机差多少。测之前最好把内容铺成纯白，深色画面读数当然也低。"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            setTextColor(0xFF8FA0B5.toInt())
-            setLineSpacing(dp(2f).toFloat(), 1f)
-        }
-        panel.addView(luxResult, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5f) })
 
         // 权限没给时单独给一个按钮，别让用户自己去找设置
         permissionBtn = TextView(this).apply {
@@ -437,7 +387,7 @@ class MeasureActivity : Activity() {
                 pad.selected = d
                 refresh()
             }
-            // 点中心圆循环切步长：0.01 → 0.1 → 0.5 → 1 → 5 → 10，和「校色」页共用同一个设置。
+            // 点中心圆循环切步长：1 → 2 → 5 → 10 → 20（本页专用，不落盘）。
             // 步长档位：只有整像素。线要能被黑块"吃掉"才判得出边界，
             // 而 1px 线只能落在整格上，所以亚像素步长在这里没有物理意义。
             onCenterTap = {
@@ -506,10 +456,10 @@ class MeasureActivity : Activity() {
         try {
             coverView.visibility = if (previewHidden) View.VISIBLE else View.GONE
             overlay.onLightBackdrop = previewHidden
-            // 实况模式下根底要黑：画面到达前有一两帧空白，浅底会闪一下
-            rootView.setBackgroundColor(if (previewHidden) BACKDROP_LIGHT else Color.BLACK)
+            // 实况模式用深灰而不是纯黑，避免整页看起来是一块死黑
+            rootView.setBackgroundColor(if (previewHidden) BACKDROP_LIGHT else BACKDROP_DARK)
             previewToggle.text =
-                if (previewHidden) "画面：已盖住 · 点这里看实况" else "画面：实况 · 点这里盖住"
+                if (previewHidden) "画面：盖住 · 点看实况" else "画面：实况 · 点盖住"
         } catch (t: Throwable) {
             android.util.Log.e("UDC-Measure", "切换画面显隐失败", t)
         }
@@ -616,7 +566,7 @@ class MeasureActivity : Activity() {
         try {
             if (!hasCameraPermission()) {
                 permissionBtn.visibility = View.VISIBLE
-                hint.text = "需要相机权限：只有真的打开前置相机，屏下摄像头那块屏才会关像素、变纯黑。"
+                hint.text = "需要相机权限：只有真开前置相机，屏下区域才会变黑。"
                 hint.setTextColor(0xFFFFB4A9.toInt())
                 return
             }
@@ -637,7 +587,6 @@ class MeasureActivity : Activity() {
             }
             val chars = mgr.getCameraCharacteristics(id)
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            cameraId = id
             previewSize = pickPreviewSize(map?.getOutputSizes(SurfaceTexture::class.java))
             mgr.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
@@ -660,7 +609,7 @@ class MeasureActivity : Activity() {
                     if (cameraDevice === device) cameraDevice = null
                     if (cameraWanted) {
                         cameraWanted = false
-                        showError("相机被其他应用占用，回来后点「重试」或重新进入本页。")
+                        showError("相机被其他应用占用，请重新进入本页。")
                     }
                 }
 
@@ -755,283 +704,6 @@ class MeasureActivity : Activity() {
         }
     }
 
-    // ------------------------------------------------------------------
-    // 测光：让屏下模组读「这块屏这一刻到底发了多少光」
-    // ------------------------------------------------------------------
-
-    /**
-     * 测一次屏幕实际发光强度（[ScreenLum.RelativeLux] 口径的原始读数）。
-     *
-     * ## 为什么要锁 AE
-     *
-     * 相机默认自动曝光：屏幕一亮，它立刻把曝光压回去，读数恒定 —— 测出来永远是
-     * "一样亮"，等于没测。所以先让 AE 自然收敛 8 帧，拿到收敛后的 ISO 与曝光时间，
-     * 再把 `CONTROL_AE_LOCK` 钉死，取一帧。归一化用**当帧**的 `Y/(ISO×曝光秒)`，
-     * 这样不同曝光下才可比（相机测光的标准做法）。
-     *
-     * ## 为什么取中位数而不是均值
-     *
-     * 相机一出流，屏下那块像素就被驱动关掉了，画面正中是个纯黑块，它会按面积
-     * 把均值往下拽；而黑块占画面的比例会随预览分辨率/裁切变化，比例一变，
-     * 跨亮度档的比值就不成立了。中位数只要黑块不占一半以上就完全不受影响 ——
-     * 正常发光的屏幕占绝大多数，所以直接取中位数，比任何"扣掉黑块"的补丁都稳。
-     *
-     * ## 为什么采样区不是遮罩那块
-     *
-     * 遮罩那块正好被关掉了，是黑的。要读的是"周围正常屏幕发了多少光"，
-     * 整帧中位数天然落在正常区域，不需要再做区域映射（前置相机的镜像、裁切
-     * 各机型都不一样，做区域映射反而引入一堆不可控的偏差）。
-     */
-    private fun measureLux() {
-        if (luxBusy) return
-        val dev = cameraDevice
-        val st = textureView.surfaceTexture
-        val id = cameraId
-        if (dev == null || st == null || id == null) {
-            Toast.makeText(this, "相机还没就绪，等画面出来再点", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val sz = run {
-            val mgr = getSystemService(CAMERA_SERVICE) as CameraManager
-            val map = mgr.getCameraCharacteristics(id)
-                .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            val sizes = map?.getOutputSizes(ImageFormat.YUV_420_888)
-            // 只要够算中位数，越小越快；不参与成像质量
-            sizes?.filter { it.width >= 320 && it.height >= 240 }
-                ?.minByOrNull { it.width.toLong() * it.height }
-                ?: sizes?.minByOrNull { it.width.toLong() * it.height }
-                ?: Size(320, 240)
-        }
-        luxBusy = true
-        lastIso = Float.NaN
-        lastExp = 0L
-        val seq = ++luxSeq
-        luxBtn.text = "测光中…"
-        luxResult.text = "正在锁定曝光…"
-        // 正常情况下上一轮 reader 已关闭；若残留占位先关掉，避免 newInstance/回调串帧
-        try { yuvReader?.close() } catch (_: Throwable) {
-        }
-        yuvReader = null
-        val reader = try {
-            ImageReader.newInstance(sz.width, sz.height, ImageFormat.YUV_420_888, 2)
-        } catch (t: Throwable) {
-            luxBusy = false
-            luxResult.text = "测光启动失败：${t.javaClass.simpleName} ${t.message ?: ""}"
-            return
-        }
-        yuvReader = reader
-        // 超时兜底：某些 ROM 的 capture 单帧回调会丢，不能把页面卡在"测光中"。
-        // 这个 Runnable 跑在 cameraHandler 后台线程上，View 更新必须切回主线程，
-        // 否则直接触发 CalledFromWrongThreadException。
-        val timeout = Runnable {
-            if (!luxBusy || seq != luxSeq) return@Runnable
-            luxBusy = false
-            runOnUiThread {
-                if (seq != luxSeq) return@runOnUiThread
-                luxBtn.text = "测一次屏幕光"
-                luxResult.text = "测光超时：相机没有回帧（这个机型可能不支持单帧抓取）"
-                restorePreview()
-            }
-        }
-        luxTimeout = timeout
-        cameraHandler.postDelayed(timeout, 8000L)
-
-        val previewSurface = Surface(st)
-        try {
-            session?.stopRepeating()
-            session?.close()
-        } catch (_: Throwable) {
-        }
-        session = null
-
-        // 先挂监听再建会话：会话配置是异步的，设备快时第一帧可能在监听挂上之前就送到
-        reader.setOnImageAvailableListener({ r ->
-            if (seq != luxSeq) {
-                try {
-                    r.acquireLatestImage()?.close()
-                } catch (_: Throwable) {
-                }
-                return@setOnImageAvailableListener
-            }
-            val img = try {
-                r.acquireLatestImage()
-            } catch (t: Throwable) {
-                null
-            } ?: return@setOnImageAvailableListener
-            var yMed = Float.NaN
-            var yMean = Float.NaN
-            try {
-                val plane = img.planes[0]
-                val buf = plane.buffer
-                val data = ByteArray(buf.remaining())
-                buf.get(data)
-                // YUV_420_888 的 Y plane 可能有 pixelStride > 1（个别机型带行内 padding）
-                yMed = ScreenLum.medianY(
-                    data, plane.rowStride, img.width, img.height, plane.pixelStride,
-                )
-                yMean = ScreenLum.meanY(
-                    data, plane.rowStride, img.width, img.height, plane.pixelStride,
-                )
-            } catch (t: Throwable) {
-                android.util.Log.e("UDC-Measure", "读取 YUV 失败", t)
-            } finally {
-                try {
-                    img.close()
-                } catch (_: Throwable) {
-                }
-            }
-            cameraHandler.removeCallbacks(timeout)
-            if (luxTimeout === timeout) luxTimeout = null
-            val b = MaskState.brightnessNow()
-            val reading = ScreenLum.Reading(
-                y = yMed,
-                iso = lastIso,
-                exposureNs = lastExp,
-                // 采样的是屏幕本体，不是某块色块：按"白"折算，量到的就是屏幕能力
-                patch = 0xFFFFFFFF.toInt(),
-                brightness = b,
-            )
-            runOnUiThread {
-                if (seq == luxSeq) onLuxDone(seq, reading, yMean)
-            }
-        }, cameraHandler)
-
-        val onFrame = object : CameraCaptureSession.CaptureCallback() {
-            private var frames = 0
-            private var sent = false
-
-            override fun onCaptureCompleted(
-                s: CameraCaptureSession,
-                request: CaptureRequest,
-                result: TotalCaptureResult,
-            ) {
-                if (sent || seq != luxSeq) return
-                val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)?.toFloat()
-                val exp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
-                if (iso == null || iso <= 0f || exp == null || exp <= 0L) return
-                // 等 AE 收敛：前几帧 ISO/曝光还在爬，读出来的不是稳态
-                frames++
-                if (frames < 8) return
-                sent = true
-                try {
-                    s.stopRepeating()
-                    val locked = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                        addTarget(reader.surface)
-                        set(CaptureRequest.CONTROL_AE_LOCK, true)
-                        // 顺手把这一帧的曝光钉住：个别机型只认手动值，不认 AE_LOCK
-                        set(CaptureRequest.SENSOR_SENSITIVITY, iso.toInt().coerceAtLeast(1))
-                        set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp)
-                    }
-                    // 先写当帧参数再提交：回调线程按顺序取用时不会读到上一轮的旧值
-                    this@MeasureActivity.lastIso = iso
-                    this@MeasureActivity.lastExp = exp
-                    s.capture(locked.build(), null, cameraHandler)
-                } catch (t: Throwable) {
-                    android.util.Log.e("UDC-Measure", "锁定曝光失败", t)
-                    onLuxFailed(seq, "锁定曝光失败：${t.message}")
-                }
-            }
-        }
-
-        @Suppress("DEPRECATION")
-        try {
-            dev.createCaptureSession(
-                listOf(previewSurface, reader.surface),
-                object : CameraCaptureSession.StateCallback() {
-                    override fun onConfigured(s: CameraCaptureSession) {
-                        if (!cameraWanted || cameraDevice !== dev || seq != luxSeq) {
-                            try { s.close() } catch (_: Throwable) {
-                            }
-                            return
-                        }
-                        session = s
-                        try {
-                            val req = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                                addTarget(previewSurface)
-                                set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                            }
-                            s.setRepeatingRequest(req.build(), onFrame, cameraHandler)
-                        } catch (t: Throwable) {
-                            onLuxFailed(seq, "启动测光会话失败：${t.message}")
-                        }
-                    }
-
-                    override fun onConfigureFailed(s: CameraCaptureSession) {
-                        onLuxFailed(seq, "测光会话配置失败，相机可能被别的应用占用")
-                    }
-                },
-                cameraHandler,
-            )
-        } catch (t: Throwable) {
-            onLuxFailed(seq, "测光启动失败：${t.message}")
-        }
-    }
-
-    /** 当帧相机参数：测光算归一化要用，跨回调传（相机回调线程与 ImageReader 回调需可见） */
-    @Volatile
-    private var lastIso: Float = Float.NaN
-    @Volatile
-    private var lastExp: Long = 0L
-
-    private fun onLuxFailed(seq: Int, msg: String) {
-        // 相机回调线程可能调用这里；统一回主线程与 onPause/closeCamera 串行，
-        // 避免后台线程关闭/重建相机会话与页面退出并发
-        runOnUiThread {
-            if (!luxBusy || seq != luxSeq) return@runOnUiThread
-            luxBusy = false
-            luxTimeout?.let { cameraHandler.removeCallbacks(it) }
-            luxTimeout = null
-            restorePreview()
-            if (seq != luxSeq) return@runOnUiThread
-            luxBtn.text = "测一次屏幕光"
-            luxResult.text = msg
-        }
-    }
-
-    private fun onLuxDone(seq: Int, r: ScreenLum.Reading, yMean: Float) {
-        if (!luxBusy || seq != luxSeq) return
-        luxBusy = false
-        luxTimeout?.let { cameraHandler.removeCallbacks(it) }
-        luxTimeout = null
-        restorePreview()
-        luxBtn.text = "测一次屏幕光"
-        val lux = ScreenLum.relativeLux(r)
-        val b = r.brightness
-        if (!lux.isFinite()) {
-            luxResult.text = "测光无效：${ScreenLum.describe(r)}\n" +
-                "屏幕太暗或色块太暗时读不出可靠值，调亮一点再测。"
-            return
-        }
-        // 存成 (系统亮度, 相对照度) 一条，供亮度曲线用
-        if (b.isFinite()) {
-            val list = MaskState.addLuxReading(b, lux)
-            luxResult.text = "系统亮度 ${(b * 100f).toInt()}% · 照度 ${String.format("%.3f", lux)}\n" +
-                "Y中位 ${String.format("%.1f", r.y)} / 均值 ${String.format("%.1f", yMean)}" +
-                " · ISO ${String.format("%.0f", r.iso)} · ${String.format("%.2f", r.exposureNs / 1e6f)}ms\n" +
-                "已记录 ${list.size} 档，去「校色」看亮度曲线"
-        } else {
-            luxResult.text = "照度 ${String.format("%.3f", lux)}，但读不到系统亮度，没法归到曲线上"
-        }
-    }
-
-    /** 测完把预览会话恢复成"只预览"，否则画面会冻结在最后一帧 */
-    private fun restorePreview() {
-        val reader = yuvReader
-        yuvReader = null
-        try {
-            reader?.close()
-        } catch (_: Throwable) {
-        }
-        try {
-            session?.close()
-        } catch (_: Throwable) {
-        }
-        session = null
-        if (!cameraWanted) return
-        val dev = cameraDevice ?: return
-        startPreview(dev)
-    }
-
     /** 预览按 center-crop 铺满全屏，不留黑边；画面比例不参与测量，线只认屏幕坐标 */
     private fun applyTransform() {
         val sz = previewSize ?: return
@@ -1063,30 +735,9 @@ class MeasureActivity : Activity() {
             ?: sizes.minByOrNull { it.width * it.height }
     }
 
-    /** 取消进行中的测光：关掉 ImageReader、清掉超时任务并作废旧会话回调 */
-    private fun cancelLux() {
-        luxSeq++
-        luxTimeout?.let { cameraHandler.removeCallbacks(it) }
-        luxTimeout = null
-        try {
-            yuvReader?.close()
-        } catch (_: Throwable) {
-        }
-        yuvReader = null
-        if (luxBusy) {
-            luxBusy = false
-            try {
-                if (::luxBtn.isInitialized) luxBtn.text = "测一次屏幕光"
-                if (::luxResult.isInitialized) luxResult.text = "测光已取消"
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
     private fun closeCamera() {
         // 先关“希望打开”标志：在途的 openCamera 回调回来后自行关闭，不再占相机
         cameraWanted = false
-        cancelLux()
         try {
             session?.stopRepeating()
         } catch (_: Throwable) {
@@ -1135,14 +786,14 @@ class MeasureActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQ_CAMERA) return
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            hint.text = "真开前置相机（只预览，不拍照、不保存画面）。屏下区域变黑后，选中一条线，用下面的 −/+ 按步长推到黑块边缘。"
+            hint.text = "权限已授予，正在打开相机…"
             hint.setTextColor(0xFFAEB8C7.toInt())
             permissionBtn.visibility = View.GONE
             if (textureView.isAvailable) openCameraIfPossible()
         } else {
             // 用 keepPermissionButton：这条提示要留着「再授权一次」的按钮
             showError(
-                "没有相机权限就没法让屏下区域变黑，四条线只能靠猜。点上面按钮再授权一次。",
+                "没有相机权限无法让屏下区域变黑，请点上面按钮授权。",
                 keepPermissionButton = true,
             )
             permissionBtn.visibility = View.VISIBLE
@@ -1304,5 +955,7 @@ class MeasureActivity : Activity() {
          * 上浅下深（这块 + 底部深色面板）也刚好形成层次。
          */
         val BACKDROP_LIGHT = 0xFFF0F2F5.toInt()
+        /** 实况模式与窗口底色：深灰，不用纯黑 */
+        val BACKDROP_DARK = 0xFF161A20.toInt()
     }
 }

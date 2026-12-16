@@ -10,21 +10,20 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
 import com.udcmask.app.MaskState
+import com.udcmask.core.MaskRenderer
 
 /**
  * 悬浮窗宿主。前台服务通道和无障碍通道共用这一层，
  * 只是 [WindowManager.LayoutParams.type] 不同：
  *  - TYPE_APPLICATION_OVERLAY  = 2038（需要悬浮窗权限）
  *  - TYPE_ACCESSIBILITY_OVERLAY = 2032（跟随无障碍服务生命周期，无需悬浮窗权限）
+ *
+ * 整层始终不可触摸（FLAG_NOT_TOUCHABLE），不影响正常操作手机。
  */
 class MaskWindow(private val context: Context) {
 
     private var wm: WindowManager? = null
-    private var view: CalibrationOverlayView? = null
-    private var params: WindowManager.LayoutParams? = null
-
-    var touchable: Boolean = false
-        private set
+    private var view: MaskRenderer? = null
 
     var windowType: Int = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         private set
@@ -43,34 +42,25 @@ class MaskWindow(private val context: Context) {
             refresh()
             return true
         }
-        val v = CalibrationOverlayView(context)
+        val v = MaskRenderer(context)
         v.autoFit = false
         v.config = MaskState.config
+        v.showGuides = MaskState.config.showGuides
         v.brightnessFactor = readBrightness()
-        val cal = MaskState.calibration && MaskState.config.enabled
-        v.calibration = cal
-        // 双重保险：只有全屏校准态才允许铺测试底色；普通常驻层只画遮罩本体
-        v.fullScreenBackdrop = cal
-        v.backdropEnabled = cal
+        // 常驻悬浮层只画遮罩本体，不铺测试底色（App 顶部条幅已显示同一份底色）
+        v.fullScreenBackdrop = false
+        v.backdropEnabled = false
         v.suppressed = MaskState.temporarilySuppressed()
-        v.onExitCalibration = {
-            MaskState.setCalibration(false)
-            setTouchable(false)
-        }
-
-        touchable = cal
         val lp = buildParams(type)
         return try {
             manager.addView(v, lp)
             wm = manager
             view = v
-            params = lp
             windowType = type
             registerBrightnessObserver()
             true
         } catch (t: Throwable) {
             view = null
-            params = null
             false
         }
     }
@@ -87,58 +77,24 @@ class MaskWindow(private val context: Context) {
             }
         }
         view = null
-        params = null
-    }
-
-    /** 校准模式下窗口需要接收触摸；平时整层穿透，不影响正常使用 */
-    fun setTouchable(value: Boolean) {
-        val v = view ?: return
-        val lp = params ?: return
-        val manager = wm ?: return
-        val notTouchableSet = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
-        // 已经与目标状态一致（含标志位）就直接返回，避免每帧 updateViewLayout
-        if (touchable == value && notTouchableSet == !value) return
-        touchable = value
-        lp.flags = if (value) {
-            lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-        } else {
-            lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        }
-        try {
-            manager.updateViewLayout(v, lp)
-        } catch (t: Throwable) {
-        }
-        val cal = MaskState.calibration && MaskState.config.enabled
-        v.calibration = cal
-        v.fullScreenBackdrop = cal
-        v.backdropEnabled = cal
-        v.suppressed = MaskState.temporarilySuppressed()
-        v.invalidate()
     }
 
     fun refresh() {
         val v = view ?: return
         v.config = MaskState.config
+        v.showGuides = MaskState.config.showGuides
         v.brightnessFactor = readBrightness()
-        // 只有“校准态 + 总开关开着”才铺全屏底色/收触摸；没启动遮罩时校准态绝不能单独
-        // 驱动 backdropEnabled（否则就是整屏被上一次的 testBackdrop 糊住）。
-        val cal = MaskState.calibration && MaskState.config.enabled
-        v.calibration = cal
-        v.fullScreenBackdrop = cal
-        v.backdropEnabled = cal
-        // 本 App 在前台就整层让位：不把自己的界面糊上色块（顶部条幅已经显示了）
+        // 本 App 在前台就让位：不把自己的界面糊上色块
         v.suppressed = MaskState.temporarilySuppressed()
-        setTouchable(cal)
+        v.invalidate()
     }
 
     private fun buildParams(type: Int): WindowManager.LayoutParams {
-        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-        if (!(MaskState.calibration && MaskState.config.enabled)) {
-            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        }
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,

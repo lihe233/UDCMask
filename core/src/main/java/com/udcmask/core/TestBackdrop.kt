@@ -11,9 +11,9 @@ package com.udcmask.core
  *
  * 反推补偿必须知道底色的**确切 RGB**，而且不同颜色干的是不同的活：
  *
- *  - **基本（必测）**：黑→深灰→灰→中灰→浅灰→白 这条中性渐变，用来算
- *    「屏幕亮度 → 需要多浓」的亮度曲线（纯黑同时是零补偿锚点）；
- *    纯红/纯绿/纯蓝 只点亮一个子像素，用来反推三个通道各自的浓度和颜色补偿。
+ *  - **基本（必测）**：纯红/纯绿/纯蓝 只点亮一个子像素，用来反推三个通道各自的浓度和颜色补偿；
+ *  - **亮度曲线（按需）**：黑→深灰→灰→中灰→浅灰→白 这条中性渐变，用来算
+ *    「屏幕亮度 → 需要多浓」的亮度曲线；只有需要亮度补偿时才记录。
  *  - **参考（选测）**：粉/浅绿/浅蓝/黄/青/品红这些混合色，只用来把曲线
  *    拟合得更贴近，不记也能用，记了更准。
  */
@@ -24,14 +24,14 @@ object TestBackdrop {
     private fun c(name: String, rgb: Int, required: Boolean) =
         Item(name, 0xFF000000.toInt() or rgb, required)
 
-    /** 灰阶：校准亮度（黑→白，用来生成亮度曲线） */
+    /** 灰阶（按需）：需要亮度曲线时再记录，不是必测项 */
     val GRAY: List<Item> = listOf(
-        c("黑", 0x000000, true),
-        c("深灰", 0x333333, true),
-        c("灰", 0x666666, true),
-        c("中灰", 0x999999, true),
-        c("浅灰", 0xCCCCCC, true),
-        c("白", 0xFFFFFF, true),
+        c("黑", 0x000000, false),
+        c("深灰", 0x333333, false),
+        c("灰", 0x666666, false),
+        c("中灰", 0x999999, false),
+        c("浅灰", 0xCCCCCC, false),
+        c("白", 0xFFFFFF, false),
     )
 
     /** 三原色：校色（红/绿/蓝各记录一次，反解三通道压暗量与色差） */
@@ -41,7 +41,7 @@ object TestBackdrop {
         c("蓝", 0x0000FF, true),
     )
 
-    /** 基本档：灰阶 + 三原色。反推要靠它们，缺了就算不出来 */
+    /** 全部色卡（三原色必测；灰阶仅在需要亮度曲线时记录；参考色选测） */
     val BASIC: List<Item> = GRAY + PRIMARY
 
     /** 补充档：其他混合色，选测，让曲线拟合更贴合 */
@@ -57,12 +57,12 @@ object TestBackdrop {
         c("淡品红", 0xFF88FF, false),
     )
 
-    /** 全部色卡（全屏校准的循环换色也用它） */
+    /** 全部色卡 */
     val ITEMS: List<Item> = BASIC + REF
 
     fun nameOf(color: Int): String = ITEMS.firstOrNull { it.color == color }?.name ?: ColorHex.of(color)
 
-    /** 全屏校准底部按钮点一下就换下一个 */
+    /** 选测色卡的循环下一个 */
     fun next(current: Int): Int {
         val i = ITEMS.indexOfFirst { it.color == current }
         if (i < 0) return ITEMS[0].color

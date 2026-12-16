@@ -2,6 +2,7 @@ package com.udcmask.core
 
 import android.graphics.Color
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -40,6 +41,9 @@ import kotlin.math.roundToInt
  *
  * - α 再小，最难那色解出负 C（比黑更黑，物理不存在）；
  * - α 再大，三色一起更暗，纯黑画面上还会多做一块亮斑（P=α·C），没有收益。
+ *
+ * 注意渲染端 A 字节只有 8 位，α 只能落在 n/255 这一档上，所以实现里是**向上取整**
+ * （`α ≥ max(e)` 是硬约束；四舍五入会让淡遮罩欠补偿 20% 以上，见 [recommend] 里的说明）。
  *
  * 三个 e_c 来自「纯红 / 纯绿 / 纯蓝三档底色下各自调出的不透明度」——
  * 记录后经用户确认写入 [MaskConfig.needAlphas]；三档 α 相同 ⇒ C 全 0（纯黑），
@@ -156,18 +160,14 @@ object ChannelCalib {
         return latest.values.map { s ->
             val b = s.bg
             val c = s.color
-            // OLED 纯黑：子像素全灭、物理上 Δ=0，任何非零补偿都是错的。
-            // 这类点只作 (L=0, e=0) 零锚点用，不能把 P=α·C 当成「用户认可的观感」。
-            val black = DarkScene.isOff(b)
-            val d = if (black) FloatArray(3) else {
-                val p = observed(s)
-                FloatArray(3) { (channel(p, it) - channel(b, it)).toFloat() }
-            }
+            // 纯黑档不再被特殊对待：它就是灰阶最暗的一档，和其它档一样按记录值反推。
+            // （标定工具态下不做暗场抑制，这一档的 α 是用户实打实调出来的。）
+            val p = observed(s)
+            val d = FloatArray(3) { (channel(p, it) - channel(b, it)).toFloat() }
             val pure = pureChannel(b).takeIf { it >= 0 }
             val ch = pure ?: (0..2).maxByOrNull { abs(d[it]) } ?: 0
             val denom = (channel(b, ch) - channel(c, ch)).toFloat()
             val eff = when {
-                black -> 0f
                 abs(denom) > 8f -> (-d[ch] / denom).coerceIn(0f, 4f)
                 else -> s.alpha
             }
@@ -179,7 +179,7 @@ object ChannelCalib {
                 eff = eff,
                 delta = d,
                 mask = c,
-                gray = black || isGray(b),
+                gray = isGray(b),
                 lum = lumOf(b),
                 lux = if (s.hasLux()) s.lux else Float.NaN,
                 bright = s.brightness,
@@ -230,11 +230,11 @@ object ChannelCalib {
         /** 三通道各自的不透明度（红/绿/蓝），0 = 未设。见 [MaskConfig.needAlphas] */
         need: FloatArray? = null,
     ): Recommendation? {
-        val used = samples.filter { !DarkScene.isOff(it.bg) }
+        val used = samples
         val ds = demands(used)
         // 公共 α 与 C 都要用「真正写得进像素」的那一档：A 字节只有 8 位，
         // 按 90.2% 解、按 230/255=90.196% 画，三色会一起偏零点几个码值。
-        val cur = ((currentAlpha.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(1, 255)) / 255f
+        val cur = ((currentAlpha.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)) / 255f
         val want = FloatArray(3) { c ->
             val v = need?.getOrNull(c) ?: 0f
             if (v.isFinite() && v > 1e-4f) v.coerceIn(0f, 1.2f) else 0f
@@ -247,12 +247,19 @@ object ChannelCalib {
         val maxW = set.max()
         val cappedByOne = maxW > 1f
         // 要压得比全黑还狠（e>1）物理上不存在：α 顶到 100%，该通道 C=0 已经是极限。
-        val alpha2 = ((min(1f, maxW) * 255f).roundToInt().coerceIn(1, 255)) / 255f
+        //
+        // α 必须**向上**取整到 n/255，绝不能四舍五入：渲染端的 A 字节只有 8 位
+        // （MaskRenderer.withAlpha 按 roundToInt 量化），而 C_c = 255(1−e_c/α) 要求 α ≥ max(e)
+        // 才解得出非负 C。四舍五入会把 0.5%（=1.275 码）砍成 1 码 = 0.392%，比需求小 21.6%，
+        // 绿/蓝两档解出负 C 被钳成 0、实际只压到 α —— 表现就是「切到绿色明显补偿不够」。
+        // α 越淡这个相对误差越大（1 码时最多差一半），所以只能进、不能舍。
+        // 减 1e-4 是躲浮点误差：0.2×255 = 51.0000008 不能被抬成 52 码。
+        val alpha2 = (ceil(min(1f, maxW) * 255f - 1e-4f).toInt().coerceIn(1, 255)) / 255f
         // 未设的通道用公共 α 顶上 → C=0，一个码值的光都不加。
         //
-        // e 不能按量化后的 α 裁剪：α 只有 n/255 这一档，0.902 会被写成 230/255=0.90196，
-        // 比 max(e) 略小 0.004%，若把 e 也裁到 α，三色会被一起压成 0（纯黑），
-        // 差值全丢。这里保留 e 的原值，靠 C 的 0..255 钳位来表达「已经顶到底」。
+        // e 保留原值不裁：α 向上取整后恒 ≥ max(e)，C_c = 255(1−e_c/α) 不会为负，
+        // 三通道各自贴住自己的需求。唯一会解出负 C 的是「要压得比全黑还狠」（e>1、α 顶到
+        // 100%）那一档，被钳成 0 —— 那是物理极限，如实保留。
         val e = FloatArray(3) { c -> if (want[c] > 0f) want[c] else alpha2 }
         val ex = FloatArray(3) { c -> 255f * (1f - e[c] / alpha2) }
         val color = rgb(ex)
@@ -321,13 +328,23 @@ object ChannelCalib {
                 append("\n")
             }
             append("α = max(e)、C_c = 255(1−e_c/α)：公共不透明度与三个颜色值是同一次算出的。")
+            // α 向上取整后比 max(e) 多出来的那一截：淡遮罩时一码占比很大，必须说清楚，
+            // 否则用户看到「我要 0.50% → α 0.78%」会以为补偿变浓了（其实颜色已同步反解）
+            val up = alpha2 - min(1f, maxW)
+            if (up > 1e-4f) {
+                append(
+                    "\nα 按 8bit 向上取整到 ${(alpha2 * 255f).roundToInt()}/255 = ${pct(alpha2)}" +
+                        "（max(e) = ${pct(maxW)}）：渲染端 A 字节只有 8 位，取整只能进不能舍，" +
+                        "否则最难那色解出负 C、补偿不够。颜色已按这个 α 反解，三通道实际补偿量不变。",
+                )
+            }
             if (color and 0xFFFFFF == 0) {
                 append("\n三色一样 ⇒ C 全 0（纯黑）、一个码值的光都不加。")
                 append("要让颜色出来，就在纯红/纯绿/纯蓝三档底色下各调一次不透明度并记录。")
             }
             if (cappedByOne) append("\n注意：有通道要求 >100%，单层遮罩做不到，只能顶到 100%。")
         } + chTxt + driftTxt + brightWarn + "\n" + if (darkSuppress) {
-            "OLED 暗场：纯黑子像素全灭、Δ=0，遮罩 α 会跟着缩到 0；黑档只作零锚点。"
+            "OLED 暗场：常驻运行期纯黑画面会把 α 缩到 0；校色页铺着底色时不抑制，纯黑档照常校色。"
         } else {
             "OLED 暗场抑制已关闭：纯黑画面会出现 P=α·C 的亮斑，这不是屏幕本身的色差。"
         }
@@ -336,8 +353,8 @@ object ChannelCalib {
             alpha = alpha2,
             minEff = e.minOrNull() ?: 0f,
             currentAlpha = cur,
-            // 可行区间只看需求是否超过 100%；α 量化到 n/255 时可能比 max(e) 小不到 1 码，
-            // 这属于正常 8bit 取整（C 仅被钳到 0），不能据此报「压不到位」
+            // 可行区间只看需求是否超过 100%：α 已向上取整到 n/255、恒 ≥ max(e)，
+            // 三通道都解得出非负 C，不存在「8bit 取整导致压不到位」这回事
             feasible = !cappedByOne,
             color = color,
             base = base,

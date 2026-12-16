@@ -52,7 +52,6 @@ class MainActivity : Activity() {
      * 出现在手机真实的摄像头位置上，而不是页面里另找一个地方"模拟"一块出来。
      */
     private lateinit var liveStrip: CameraPreview
-    private lateinit var stripStatus: TextView
     private var stripHeightPx = 0
 
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -86,6 +85,8 @@ class MainActivity : Activity() {
 
     // 拖动遮罩时配置会以 60fps 变化：遮罩本体每帧都跟着重画，界面读数节流到 ~60ms 一次
     private var lastChannel = MaskState.channel
+    private var lastChannelLive = MaskState.channelLive()
+    private var lastChannelEpoch = MaskState.channelStateEpoch()
     /** 延迟刷新/重建的句柄：切页或销毁时要能撤掉，不能对已移除的页面动手 */
     private var pendingRefresh: Runnable? = null
     private var pendingRecreate: Runnable? = null
@@ -94,11 +95,19 @@ class MainActivity : Activity() {
     private var brightnessObserver: android.database.ContentObserver? = null
 
     private val listener: (MaskConfig) -> Unit = {
-        // 通道变了（启用 / 停止 / 被系统清权限后退回）：运行页的路线卡片是按旧状态
-        // 画的一次性快照，不重建会出现"卡片写着已启用、顶栏却写着已关闭"的矛盾。
-        // 只在主线程排一次重建，重建后 lastChannel 已同步，不会反复触发。
-        if (MaskState.channel != lastChannel) {
+        // 通道变了（启用 / 停止 / 被系统清权限后退回）或存活状态变了（无障碍刚连上、
+        // LSPosed 刚发回心跳）：运行页的路线卡片是按旧状态画的一次性快照，不重建会
+        // 出现"已启用还写着启用、顶栏却已显示在跑"的矛盾。
+        // 只在主线程排一次重建，重建后这些值已同步，不会反复触发。
+        val live = MaskState.channelLive()
+        val epoch = MaskState.channelStateEpoch()
+        if (MaskState.channel != lastChannel ||
+            live != lastChannelLive ||
+            epoch != lastChannelEpoch
+        ) {
             lastChannel = MaskState.channel
+            lastChannelLive = live
+            lastChannelEpoch = epoch
             if (pageIndex == 2) {
                 uiHandler.post {
                     if (!isFinishing && !isDestroyed && pageIndex == 2) recreateCurrentPage()
@@ -189,22 +198,18 @@ class MainActivity : Activity() {
             } catch (_: Throwable) {
             }
             if (text.isBlank()) return
-            val pad = (12 * resources.displayMetrics.density).toInt()
-            val tv = TextView(this).apply {
-                this.text = text.take(6000)
-                setTextIsSelectable(true)
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 10.5f)
-                setTextColor(0xFF20242B.toInt())
-                typeface = android.graphics.Typeface.MONOSPACE
-                setPadding(pad, pad, pad, pad)
+            cardDialog {
+                title("上次打开时崩溃了")
+                message("下面这段就是原因，长按可以全选复制发给我：")
+                content {
+                    addView(
+                        dialogScrollText(
+                            text.take(6000), mono = true, textSizeSp = 10.5f,
+                        ),
+                    )
+                }
+                button("知道了", primary = true)
             }
-            val sv = ScrollView(this).apply { addView(tv) }
-            android.app.AlertDialog.Builder(this)
-                .setTitle("上次打开时崩溃了")
-                .setMessage("下面这段就是原因，长按可以全选复制发给我：")
-                .setView(sv)
-                .setPositiveButton("知道了", null)
-                .show()
         } catch (_: Throwable) {
             // 崩溃提示本身绝不能再制造一次崩溃
         }
@@ -300,9 +305,6 @@ class MainActivity : Activity() {
         MaskState.removeListener(listener)
         // 拖动亮度 S 时只在顶部实况上做了临时覆盖：离开页面必须清掉，否则回来仍是预览色
         if (::liveStrip.isInitialized) clearStripPreview()
-        // 全屏校准是临时工具态：离开 App 必须退出。calibration 残留时 temporarilySuppressed()
-        // 会一直是 false（App 前台也不让位），悬浮层就会整屏铺着测试底色留在所有界面上。
-        if (MaskState.calibration) MaskState.setCalibration(false)
         MaskState.setAppForeground(false)
         // 预览是临时起的：离开页面就撤掉，避免用户以为"关掉了其实还在画"
         if (previewOwned) stopLivePreview()
@@ -349,10 +351,10 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
 
-        // ② 顶栏
+        // ② 顶栏（右侧留窄一点：让「按住看原屏」尽量贴屏幕边缘）
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18f), dp(14f), dp(18f), dp(10f))
+            setPadding(dp(18f), dp(14f), dp(12f), dp(10f))
         }
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -362,6 +364,7 @@ class MainActivity : Activity() {
             tv("屏下遮罩", 20f, C.text, bold = true),
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
+        // 顺序：标题 → 通道状态胶囊 → 「按住看原屏」贴屏幕右边缘
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -380,6 +383,14 @@ class MainActivity : Activity() {
         slp.marginStart = dp(6f)
         pill.addView(statusText, slp)
         titleRow.addView(pill)
+        // 「按住看原屏」放最后 = 最贴右边，和通道状态胶囊并排、不再单独占一条
+        val peek = buildPeekChip()
+        val peekLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        )
+        peekLp.marginStart = dp(8f)
+        titleRow.addView(peek, peekLp)
         header.addView(titleRow)
 
         val sub = tv("${DeviceEnv.deviceName()} · ${DeviceEnv.spec(this)}", 11f, C.sub)
@@ -476,49 +487,51 @@ class MainActivity : Activity() {
             View(this).apply { setBackgroundColor(C.stroke) },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f)),
         )
+        return block
+    }
 
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16f), dp(6f), dp(12f), dp(4f))
+    /**
+     * 「按住看原屏」小胶囊。
+     *
+     * 和顶栏的通道状态胶囊并排放在同一行（不再单独占一条），高度/内边距按状态胶囊
+     * 的规格做，按住时临时把顶部实况里的遮罩隐掉，松手恢复，方便对比底色。
+     */
+    private fun buildPeekChip(): TextView {
+        val peek = tv("按住看原屏", 11.5f, C.sub, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = roundRect(C.card, dpf(20f), C.stroke, dpf(1f))
+            setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
+            isClickable = true
+            isFocusable = false
         }
-        stripStatus = tv("", 11.5f, C.sub, bold = true)
-        row.addView(
-            stripStatus,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        val peek = chip("按住看原屏", accent = false) {}
         peek.setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     liveStrip.maskVisible = false
-                    v.background = roundRect(C.accent, dpf(10f))
+                    v.background = roundRect(C.accent, dpf(20f))
+                    (v as TextView).setTextColor(0xFFFFFFFF.toInt())
                     true
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     liveStrip.maskVisible = true
-                    v.background = rippleOf(roundRect(C.card2, dpf(10f)))
+                    v.background = roundRect(C.card, dpf(20f), C.stroke, dpf(1f))
+                    (v as TextView).setTextColor(C.sub)
                     true
                 }
 
                 else -> false
             }
         }
-        row.addView(peek)
-        block.addView(
-            row,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
-        )
-        return block
+        return peek
     }
 
     /**
      * 点顶部条幅时的补救动作。
      *
-     * 遮罩"什么都看不见"有四种原因：被关掉、不透明度 0、OLED 暗场自动淡出、被挪到条幅外面。
-     * 前两种是开关/滑杆的问题；暗场淡出是物理上正确的结果，只解释不改配置；
-     * 最后一种直接把机位恢复成默认模板。
+     * 遮罩"什么都没画"有四种原因：被关掉、不透明度 0、OLED 暗场自动淡出、被挪到条幅外面。
+     * 只处理**能一键救回来**的两种（关掉了 / 机位跑偏）；不透明度 0 是默认状态、
+     * 暗场淡出是物理上正确的结果，这两种一律不弹任何提示。
      */
     private fun restoreMaskFromStrip() {
         if (!::liveStrip.isInitialized) return
@@ -536,11 +549,6 @@ class MainActivity : Activity() {
                 toast("已回到默认机位")
             }
 
-            "alpha" -> toast("不透明度是 0%，在下方「遮罩颜色」里调高")
-
-            // OLED 纯黑本来无色差，遮罩淡出是物理上正确的结果，别去改用户配置
-            "dark" -> toast("当前是纯黑画面：子像素全灭、无色差，遮罩已自动淡出。可在「校色 → 基础补偿 + 亮度曲线」关闭暗场抑制")
-
             else -> Unit
         }
     }
@@ -556,12 +564,11 @@ class MainActivity : Activity() {
         val size = DeviceEnv.screenSize(this)
         val r = MaskState.config.rect(RectF())
         val h = r.height()
-        // 和 MaskRenderer.drawBackdrop 的渲染范围一致：底色带底边 = 遮罩下沿 + 一圈余量，
-        // 条幅再往下留 12dp 给分隔线和说明行，所以渐变不会被条幅底边硬切一刀
-        val need = r.bottom + max(h * 0.12f, dpf(6f)) + dp(12f)
-        val lo = max(size.y * 0.13f, (statusBarHeight() + dp(10f)).toFloat())
-        val hi = size.y * 0.46f
-        return need.coerceIn(lo, hi).toInt().coerceAtLeast(1)
+        // 严格跟随遮罩本体 + 底色带下沿（与 MaskRenderer.drawBackdrop 的渲染范围一致），
+        // 下面只留 2dp 收尾；不再用 13% 屏高保底，否则遮罩靠上时会凭空多出一块空白区。
+        val need = r.bottom + max(h * 0.12f, dpf(6f)) + dpf(2f)
+        val hi = max(size.y * 0.46f, dpf(48f))
+        return need.coerceIn(dp(1f).toFloat(), hi).toInt().coerceAtLeast(1)
     }
 
     fun statusBarHeight(): Int = try {
@@ -615,27 +622,6 @@ class MainActivity : Activity() {
         if (!::liveStrip.isInitialized) return
         syncStripConfig()
 
-        stripStatus.text = when {
-            !MaskState.config.enabled -> "真机摄像头位置 · 遮罩已关闭（点上面恢复）"
-            previewOwned -> "真机摄像头位置 · 实时（离开本页自动收起）"
-            // 通道是用户的意愿，服务是否还活着要单独判断：无障碍被 ROM 清掉、
-            // 悬浮窗进程被杀之后，channel 仍然停在原值，不能再报"已常驻"
-            MaskState.channelLive() -> "真机摄像头位置 · 已常驻（切到别的应用也在）"
-            MaskState.channel != MaskState.CHANNEL_OFF ->
-                "真机摄像头位置 · 通道已选，但服务没连上（点上面重试）"
-
-            else -> "真机摄像头位置 · 现在只在本页显示"
-        }
-        stripStatus.setTextColor(
-            if (MaskState.config.enabled &&
-                (previewOwned || MaskState.channelLive())
-            ) {
-                C.ok
-            } else {
-                C.sub
-            },
-        )
-
         // 自愈：权限刚在系统设置里打开、或无障碍刚连上时，补一次常驻投影。
         // 只在「校准」「精调」两页补——别的页面上用户是主动关掉的，不能偷偷开回来。
         if ((pageIndex == 0 || pageIndex == 1) && MaskState.channel == MaskState.CHANNEL_OFF &&
@@ -653,6 +639,8 @@ class MainActivity : Activity() {
         pageIndex = index
         // 刚按当前状态画完，同步一下，免得紧接着的一次配置回调又触发重建
         lastChannel = MaskState.channel
+        lastChannelLive = MaskState.channelLive()
+        lastChannelEpoch = MaskState.channelStateEpoch()
         // 旧页面的延迟重建/刷新与日志引用都不能带到新页面上
         pendingRecreate?.let { contentHost.removeCallbacks(it) }
         pendingRecreate = null
@@ -690,9 +678,7 @@ class MainActivity : Activity() {
             }
         } else {
             stopLivePreview()
-            // 离开校色/校准页就退出全屏校准：即使用户走的是常驻通道（previewOwned=false，
-            // stopLivePreview 不会收服务），校准态也不能跟着带到运行页/更多页继续铺满屏。
-            if (MaskState.calibration) MaskState.setCalibration(false)
+            // 离开校色/校准页就收掉临时对照底色（工具态，不落盘）
             MaskState.autoBackdropOff()
         }
         contentHost.addView(
@@ -765,7 +751,6 @@ class MainActivity : Activity() {
         previewOwned = false
         MaskState.autoBackdropOff()
         MaskState.setChannel(MaskState.CHANNEL_OFF)
-        MaskState.setCalibration(false)
         com.udcmask.app.service.MaskService.stop(this)
         updateStatus()
     }
@@ -856,42 +841,34 @@ class MainActivity : Activity() {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
-    /** 展示可滚动、可选中的长文本（诊断 / 详细报告），避免大段文字直接铺在页面上 */
+    /** 展示可滚动、可选中的长文本（诊断 / 详细报告），统一圆角浅色弹窗保证可读性 */
     fun showTextDialog(title: String, text: String) {
-        val pad = dp(14f)
-        val tv = tv(text, 11f, C.sub).apply {
-            setLineSpacing(dpf(2.5f), 1f)
-            setTextIsSelectable(true)
-            setPadding(pad, pad, pad, pad)
+        cardDialog {
+            title(title)
+            content { addView(dialogScrollText(text, textSizeSp = 12f)) }
+            button("关闭", primary = true)
         }
-        val sv = ScrollView(this).apply { addView(tv) }
-        android.app.AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(sv)
-            .setPositiveButton("关闭", null)
-            .show()
     }
 
     /** 清除本机全部配置与校色数据（二次确认） */
     fun confirmWipeAllLocal() {
-        android.app.AlertDialog.Builder(this)
-            .setTitle("清除本机全部配置？")
-            .setMessage(
+        cardDialog {
+            title("清除本机全部配置？")
+            message(
                 "会删除横/竖屏遮罩配置、全部标定点与曲线、测光记录、通道设置和本机缓存，随后重新进入首次引导。\n\n" +
                     "通过「导出配置备份」保存到系统文件管理器的外部备份文件不会被删除；系统云备份中的旧备份也需在系统备份设置里另行清理。此操作不可撤销。",
             )
-            .setNegativeButton("取消", null)
-            .setPositiveButton("清除") { _, _ -> wipeAllLocal() }
-            .show()
+            button("清除", danger = true) {
+                wipeAllLocal()
+                true
+            }
+            cancel("取消")
+        }
     }
 
     private fun wipeAllLocal() {
         try {
             com.udcmask.app.service.MaskService.stop(this)
-        } catch (_: Throwable) {
-        }
-        try {
-            MaskState.setCalibration(false)
         } catch (_: Throwable) {
         }
         try {
@@ -903,14 +880,17 @@ class MainActivity : Activity() {
         } catch (_: Throwable) {
         }
         // Root 装过的看门狗脚本在 /data/local/tmp 与 /data/adb/service.d，不在应用数据里，
-        // 清除数据带不走它；这里一并删掉，避免它继续把 App/无障碍拉起来
-        if (com.udcmask.app.priv.Priv.rootAvailable()) {
-            Thread {
-                try {
-                    com.udcmask.app.priv.Priv.removeWatchdog(markWanted = false)
-                } catch (_: Throwable) {
-                }
-            }.start()
+        // 清除数据带不走它；这里一并删掉，避免它继续把 App/无障碍拉起来。
+        // 用回调版探测：root 尚未探测完时也能在拿到 root 后补删，而不是当场跳过。
+        com.udcmask.app.priv.Priv.rootAvailable { ok ->
+            if (ok) {
+                Thread {
+                    try {
+                        com.udcmask.app.priv.Priv.removeWatchdog(markWanted = false)
+                    } catch (_: Throwable) {
+                    }
+                }.start()
+            }
         }
         toast("已清除本机全部配置")
         recreate()

@@ -201,11 +201,14 @@ object Priv {
         false
     }
 
-    fun batteryWhitelisted(ctx: Context): Boolean = try {
-        val pm = ctx.getSystemService(android.os.PowerManager::class.java)
-        pm.isIgnoringBatteryOptimizations(PKG)
-    } catch (t: Throwable) {
-        false
+    fun batteryWhitelisted(ctx: Context): Boolean {
+        return try {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                ?: return false
+            pm.isIgnoringBatteryOptimizations(ctx.packageName)
+        } catch (t: Throwable) {
+            false
+        }
     }
 
     /**
@@ -262,7 +265,7 @@ object Priv {
                             autoStartWaiters.clear()
                             l
                         }
-                        if (r != AUTO_START_UNKNOWN && waiters.isNotEmpty()) {
+                        if (waiters.isNotEmpty()) {
                             android.os.Handler(android.os.Looper.getMainLooper()).post {
                                 for (cb in waiters) {
                                     try {
@@ -753,13 +756,21 @@ object Priv {
     }
 
     fun openLsposed(ctx: Context) {
-        val i = ctx.packageManager.getLaunchIntentForPackage("org.lsposed.manager")
-        if (i != null) {
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            safeStart(ctx, i)
-        } else {
-            openAppInfo(ctx, PKG)
+        // 先直达 LSPosed 管理器；装了 LSPatch 也兼容；都没有则打开 LSPosed 项目页
+        for (pkg in listOf("org.lsposed.manager", "org.lsposed.lspatch")) {
+            val i = try { ctx.packageManager.getLaunchIntentForPackage(pkg) } catch (t: Throwable) { null }
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                safeStart(ctx, i)
+                return
+            }
         }
+        if (tryLaunch(
+                ctx,
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/LSPosed/LSPosed")),
+            )
+        ) return
+        openAppInfo(ctx, PKG)
     }
 
     fun openAppInfo(ctx: Context, pkg: String) {

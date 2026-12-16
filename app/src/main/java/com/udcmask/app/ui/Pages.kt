@@ -1,6 +1,5 @@
 package com.udcmask.app.ui
 
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -10,7 +9,6 @@ import android.view.Gravity
 import android.util.Log
 import android.view.View
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import com.udcmask.app.BrightnessProbe
 import com.udcmask.app.ConfigStore
@@ -65,7 +63,7 @@ object Pages {
         val measureCard = Card(
             act,
             "相机实测位置（推荐）",
-            "打开取景量出屏下黑块；或全屏校准手动对齐。",
+            "打开取景量出屏下黑块，再回到这里微调。",
         )
         measureCard.addFull(
             chipRow(
@@ -86,7 +84,6 @@ object Pages {
                             ).show()
                         }
                     },
-                    "全屏校准（1:1）" to { startCalibration(act) },
                 ),
                 8f,
             ),
@@ -180,7 +177,7 @@ object Pages {
             ),
             4f,
         )
-        // 「相机实测位置 / 全屏校准」已提到本页顶部第一张卡（比手动调方便，放最前面）。
+        // 「相机实测位置」已提到本页顶部第一张卡（比手动调方便，放最前面）。
         col.addFull(posCard, 12f)
 
         // ---- ④ 尺寸：宽高 + 四边（菱形选边，和取景页同一套操作）----
@@ -282,7 +279,6 @@ object Pages {
                 },
             )
         }
-        act.verticalSpacer(2f)
         paramRow(act, shapeCard, "圆角半径", "px", 1, 0f, 4000f, getter = { MaskState.config.cornerRadius }) { v -> MaskState.edit { it.cornerRadius = v } }
         val rotRow = paramRow(
             act, shapeCard, "旋转角度", "°", 1, -180f, 180f,
@@ -366,7 +362,7 @@ object Pages {
         val card = Card(
             act,
             "测试底色",
-            "红/绿/蓝记色差，灰阶生成亮度曲线；选底色 → 调颜色 → 「记录当前档」。",
+            "只调总不透明度到看不出接缝再记录；纯红/绿/蓝必测（反算 RGB），灰阶按需（亮度曲线）。",
         )
         card.addFull(backdropStyleRow(act), 2f)
         card.addFull(
@@ -510,7 +506,7 @@ object Pages {
         }
 
         addSection("① 三原色 · 校色（必测）", TestBackdrop.PRIMARY)
-        addSection("② 灰阶 · 亮度曲线", TestBackdrop.GRAY)
+        addSection("② 灰阶 · 亮度曲线（按需，需要亮度补偿时记；纯黑档同样可校）", TestBackdrop.GRAY)
         addSection("③ 其他颜色 · 可选", TestBackdrop.REF)
 
         val render = {
@@ -565,39 +561,6 @@ object Pages {
         return if (lum > 0.62) 0xFF101820.toInt() else 0xFFF2F6FC.toInt()
     }
 
-    private fun startCalibration(act: MainActivity) {
-        if (MaskState.channel == MaskState.CHANNEL_LSP) {
-            act.toast("LSPosed 通道只负责常驻显示，全屏校准请先切到 A 悬浮窗或 B 无障碍；也可直接输入位置/尺寸微调")
-            return
-        }
-        if (MaskState.channel == MaskState.CHANNEL_OFF) {
-            val overlay = Priv.hasOverlay(act)
-            val accessibility = Priv.accessibilityEnabled(act)
-            when {
-                overlay -> MaskState.setChannel(MaskState.CHANNEL_SERVICE)
-                accessibility -> MaskState.setChannel(MaskState.CHANNEL_ACCESSIBILITY)
-                else -> {
-                    act.toast("先有一条可用路线：给悬浮窗权限，或开启无障碍")
-                    Priv.openOverlaySettings(act)
-                    return
-                }
-            }
-        }
-        if (MaskState.channel == MaskState.CHANNEL_SERVICE && !Priv.hasOverlay(act)) {
-            act.toast("请先授予悬浮窗权限")
-            Priv.openOverlaySettings(act)
-            return
-        }
-        if (MaskState.channel == MaskState.CHANNEL_ACCESSIBILITY && !Priv.accessibilityEnabled(act)) {
-            act.toast("无障碍服务未启用")
-            Priv.openAccessibilitySettings(act)
-            return
-        }
-        MaskService.start(act)
-        MaskState.setCalibration(true)
-        act.toast("拖动遮罩对齐摄像头，完成后点底部「完成」")
-    }
-
     // ==================================================================
     // 2. 校色（颜色 / 亮度 / 标定）
     // ==================================================================
@@ -619,7 +582,7 @@ object Pages {
         val colorCard = Card(
             act,
             "亮度 · 颜色",
-            "R/G/B 定色差，总不透明度定浓度；S 只做亮度补偿，拖动仅预览。",
+            "校色只需拖「总不透明度」到看不出接缝再记录；R/G/B 默认不用手动调，套用后自动反算；S 只做亮度补偿。",
         )
         // 亮度补偿跟随开关：能读到系统亮度 + 有曲线 → 默认开；读不到 → 自动暂停（开关保持开、条件恢复即恢复）。
         // 手动改颜色/总不透明度会把开关置 false（保证改动立刻生效），这里同步回显真实状态。
@@ -644,8 +607,7 @@ object Pages {
         sRow.addView(sGauge, LinearLayout.LayoutParams(0, act.dp(42f), 1f).apply {
             marginStart = act.dp(2f); marginEnd = act.dp(6f)
         })
-        val sValue = act.tv("", 11f, C.accent, bold = true).apply {
-            typeface = android.graphics.Typeface.MONOSPACE
+        val sValue = NumView(act, 11f, C.accent).apply {
             gravity = Gravity.CENTER
         }
         sRow.addView(sValue, LinearLayout.LayoutParams(act.dp(64f), LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -688,18 +650,22 @@ object Pages {
 
         // 总不透明度：可拖的浓度基准 α₀。三格已设时等比缩放它们 ⇒ e_c/α 比值不变，
         // 颜色不动、只变深浅；渲染时再让 S 在它上面做亮度补偿。三格全空时它就是纯浓度滑杆。
+        // 标签列四行等宽（实测「总不透明度」比「红色 R」长），滑杆才上下对齐。
+        val colorNames = arrayOf("红色 R", "绿色 G", "蓝色 B")
+        val colorLabelW = (arrayOf("总不透明度", *colorNames))
+            .maxOf { act.textWidthDp(it, 12.5f) } + 3f
         val alphaRow = FineRow(
             act, "总不透明度", 0f, 100f, 2, "%", snap = 0.01f,
             fineStep = { ConfigStore.tuneStep },
             getter = { MaskState.config.alpha.coerceIn(0f, 1f) * 100f },
             onChange = { v -> MaskState.setAlphaBase(v / 100f) },
+            labelWidthDp = colorLabelW,
         )
         colorCard.addFull(alphaRow, 0f)
         alphaRow.onReleased = { MaskState.persist() }
         act.registerRefresh { alphaRow.refresh() }
 
         // 三个 0–255 的颜色滑杆：直接定色差，与该通道压暗量反解闭环。
-        val colorNames = arrayOf("红色 R", "绿色 G", "蓝色 B")
         val colorGetters = arrayOf(
             { MaskState.config.red.toFloat() },
             { MaskState.config.green.toFloat() },
@@ -712,6 +678,7 @@ object Pages {
                 fineStep = { ConfigStore.tuneStep },
                 getter = colorGetters[i],
                 onChange = { v -> MaskState.setColor(i, v.roundToInt()) },
+                labelWidthDp = colorLabelW,
             )
             colorCard.addFull(row, 0f)
             row.onReleased = { MaskState.persist() }
@@ -798,20 +765,21 @@ object Pages {
                         act.refreshAll()
                     },
                     "清除当前档" to {
-                        AlertDialog.Builder(act)
-                            .setTitle("清除当前档的标定数据？")
-                            .setMessage(
+                        act.cardDialog {
+                            title("清除当前档的标定数据？")
+                            message(
                                 "会删除 ${MaskState.backdropLabel()} 的标定点；\n" +
                                     "若是纯红/绿/蓝档，对应通道压暗量也会归零。\n" +
                                     "其余底色、当前遮罩颜色与总不透明度保留。",
                             )
-                            .setNegativeButton("取消", null)
-                            .setPositiveButton("清除") { _, _ ->
+                            button("清除", danger = true) {
                                 val (_, msg) = MaskState.clearCurrentCalib()
                                 act.toast(msg)
                                 act.refreshAll()
+                                true
                             }
-                            .show()
+                            cancel("取消")
+                        }
                     },
                 ),
                 10f,
@@ -860,8 +828,8 @@ object Pages {
         )
         dispCard.addFull(
             act.toggleRow(
-                "遮罩不可见时画提示框",
-                "不透明度很低时关掉它，避免提示框挡住色块；默认开",
+                "遮罩不可见时画虚线框",
+                "只画一个虚线框标出遮罩位置，不写文字；不透明度很低时关掉它，避免挡住色块",
                 MaskState.config.showHiddenHint,
             ) { on -> MaskState.edit { it.showHiddenHint = on } },
         )
@@ -966,21 +934,22 @@ object Pages {
 
         card.addFull(
             act.dangerButton("清除全部校色数据", heightDp = 48f) {
-                AlertDialog.Builder(act)
-                    .setTitle("清除全部校色数据？")
-                    .setMessage("会清空所有标定点、三通道压暗量和已生成的曲线。\n当前遮罩颜色 R/G/B 与总不透明度会保留。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("清除") { _, _ ->
+                act.cardDialog {
+                    title("清除全部校色数据？")
+                    message("会清空所有标定点、三通道压暗量和已生成的曲线。\n当前遮罩颜色 R/G/B 与总不透明度会保留。")
+                    button("清除", danger = true) {
                         val (_, msg) = MaskState.clearAllCalib()
                         act.toast(msg)
                         act.refreshAll()
+                        true
                     }
-                    .show()
+                    cancel("取消")
+                }
             },
             8f,
         )
         card.addFull(
-            act.note("清除只删校色数据；套用只写颜色与 α，不改当前颜色与总不透明度。", C.dim),
+            act.note("清除只删校色数据，不改位置/尺寸/羽化；套用只写颜色与总不透明度，不改位置/尺寸/羽化。", C.dim),
             4f,
         )
         act.registerRefresh {
@@ -988,7 +957,7 @@ object Pages {
             val m = MaskState.dualCurveModel()
             val u = m.universal
             summary.text = when {
-                n == 0 -> "还没有标定点：先调颜色，再点「记录当前档」"
+                n == 0 -> "还没有标定点：只拖总不透明度到看不出接缝，再点「记录当前档」"
                 u == null -> "已记录 $n 点 · 三原色不齐，套用仅写 α"
                 else -> "已记录 $n 点 → 公共 α %.2f%% · #%06X".format(
                     u.alpha * 100f, u.color and 0xFFFFFF,
@@ -1009,7 +978,7 @@ object Pages {
         val card = Card(
             act,
             "三通道校色（色差）",
-            "纯红/绿/蓝各记一档 → 算公共 α 与颜色；灰阶记录生成亮度曲线。",
+            "纯红/绿/蓝各记一档（必测）→ 算公共 α 与 RGB；灰阶仅在需要亮度曲线时记录。",
         )
 
         val level = act.tv("", 11.5f, C.text, bold = true)
@@ -1039,8 +1008,7 @@ object Pages {
             row.addView(bar, LinearLayout.LayoutParams(0, act.dp(40f), 1f).apply {
                 marginStart = act.dp(2f); marginEnd = act.dp(6f)
             })
-            val valView = act.tv("", 12f, C.accent, bold = true).apply {
-                typeface = android.graphics.Typeface.MONOSPACE
+            val valView = NumView(act, 12f, C.accent).apply {
                 gravity = Gravity.CENTER
             }
             row.addView(valView, LinearLayout.LayoutParams(act.dp(64f), LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -1064,7 +1032,7 @@ object Pages {
         // 唯一保留的开关：它决定纯黑画面要不要淡出，是真实可见的取舍，不是算法口径。
         val darkToggle = act.toggleRow(
             "OLED 暗场抑制",
-            "纯黑画面淡到 0，避免点亮黑屏；LCD 可关。",
+            "常驻时纯黑画面淡到 0，避免点亮黑屏；LCD 可关。校色页铺着底色时不抑制，纯黑档也能调、也能记。",
             MaskState.config.darkSuppress,
         ) { on ->
             MaskState.edit { it.darkSuppress = on }
@@ -1111,8 +1079,9 @@ object Pages {
             chart.lumLine = m.lumLine
             chart.band = m.band.map { Triple(it.bright, it.lo, it.hi) }
             chart.currentX = cfg.curveX(b)
+            chart.brightnessAvailable = bOk
             chart.axisIsY = true
-            chart.axisXLabel = LumAxis.describe(cfg.curveX(b), b)
+            chart.axisXLabel = if (bOk) LumAxis.describe(cfg.curveX(b), b) else "亮度不可用"
             chart.compColorNow = DualCurve.colorNow(m)
 
             val curA = cfg.alpha
@@ -1273,29 +1242,27 @@ object Pages {
         )
         guideCard.addFull(
             statusRow(act, "省电策略 / 电池优化", {
+                // 只认系统公开 API：PowerManager.isIgnoringBatteryOptimizations(本包名)。
+                // 不再用 isBackgroundRestricted 作为第二判据（部分 ROM 会与白名单结果矛盾，
+                // 表现为已忽略却仍报受限）。
                 val ok = Priv.batteryWhitelisted(act)
-                val restricted = Priv.backgroundRestricted(act)
                 Status(
-                    when {
-                        ok && !restricted -> "已忽略电池优化，系统未限制后台运行"
-                        ok && restricted ->
-                            "已忽略电池优化；若系统仍限制后台，可到应用信息把省电策略设为「无限制」"
-                        else ->
-                            "仍受省电策略限制 · 点右侧弹「忽略电池优化」；部分系统（MIUI/ColorOS 等）还要进应用信息设「无限制」"
-                    },
-                    ok && !restricted,
-                    // 只要检测到已忽略电池优化，就不再显示右侧「去设置」入口；
-                    // 之前 ok && restricted 还会给按钮，用户点进去发现早就开了。
+                    if (ok) "已忽略电池优化（系统不再限制后台运行）"
+                    else "未忽略电池优化 · 点右侧弹系统「忽略电池优化」；部分系统还要进应用信息把省电策略设为「无限制」",
+                    ok,
                     if (ok) null else "去设置",
                 )
             }) { Priv.openBatterySettings(act) },
         )
         guideCard.addFull(
             statusRow(act, "应用信息（后台弹出界面等）", {
+                // 与上面「省电策略 / 电池优化」同一套判定：已忽略电池优化就不再给「打开」入口
+                val ok = Priv.batteryWhitelisted(act)
                 Status(
-                    "部分 ROM 单独限制「后台弹出界面」；省电策略也在应用信息里，点右侧进入手动放开",
-                    true,
-                    "打开",
+                    if (ok) "电池优化已忽略；仅个别 ROM 单独限制「后台弹出界面」时才需进应用信息放开"
+                    else "部分 ROM 单独限制「后台弹出界面」/ 省电策略；点右侧进入应用信息手动放开",
+                    ok,
+                    if (ok) null else "打开",
                 )
             }) { Priv.openAppInfo(act, Priv.PKG) },
         )
@@ -1372,6 +1339,7 @@ object Pages {
         )
 
         // ---- B 无障碍 ----
+        val bActive = channel == MaskState.CHANNEL_ACCESSIBILITY && accRunning && enabled
         routeCard.addFull(
             routeRow(
                 act,
@@ -1381,25 +1349,42 @@ object Pages {
                 status = when {
                     channel == MaskState.CHANNEL_ACCESSIBILITY && accRunning ->
                         if (enabled) "正在运行" else "已启用（总开关关着，暂不显示）"
-                    channel == MaskState.CHANNEL_ACCESSIBILITY -> "已启用，但服务被断开了（等自动恢复）"
+                    channel == MaskState.CHANNEL_ACCESSIBILITY && accEnabled ->
+                        "无障碍服务已启用，等待系统连接…"
+                    channel == MaskState.CHANNEL_ACCESSIBILITY ->
+                        "已选择 B 通道 · 无障碍服务未开启（点启用跳转系统设置）"
                     accEnabled -> if (accRunning) "无障碍服务已连接，点右侧「启用」选择此通道"
-                        else "无障碍已启用，等待系统连接…（点右侧「启用」选择此通道）"
-                    else -> "无障碍服务未开启"
+                        else "无障碍服务已启用，等待系统连接…"
+                    else -> "无障碍服务未开启 · 点启用跳转系统无障碍设置"
                 },
                 ok = accEnabled,
-                active = channel == MaskState.CHANNEL_ACCESSIBILITY && accRunning && enabled,
+                active = bActive,
                 action = if (channel == MaskState.CHANNEL_ACCESSIBILITY && accRunning) "已启用" else "启用",
             ) {
-                if (accEnabled) {
-                    startRoute(act, MaskState.CHANNEL_ACCESSIBILITY)
-                } else {
-                    askEnableAccessibility(act) { startRoute(act, MaskState.CHANNEL_ACCESSIBILITY) }
+                when {
+                    channel == MaskState.CHANNEL_ACCESSIBILITY && accRunning ->
+                        act.toast("无障碍通道已在运行")
+                    accEnabled -> startRoute(act, MaskState.CHANNEL_ACCESSIBILITY)
+                    else -> {
+                        // 直接跳系统无障碍设置；先选好 B 通道，用户勾选本应用后服务一连上
+                        // 就会自动开始绘制，路线按钮也从「启用」变为「已启用」。
+                        act.releasePreviewOwnership()
+                        if (!MaskState.config.enabled) MaskState.edit { it.enabled = true }
+                        MaskState.setChannel(MaskState.CHANNEL_ACCESSIBILITY)
+                        MaskService.start(act)
+                        Priv.openAccessibilitySettings(act)
+                        act.toast("已选择 B 无障碍；在系统页启用「屏下遮罩」后会自动运行")
+                        act.recreateLater(400)
+                    }
                 }
             },
             8f,
         )
 
         // ---- F LSPosed ----
+        val curVer = com.udcmask.app.BuildConfig.VERSION_NAME
+        val moduleVer = MaskState.xposedModuleVersion().ifBlank { "未上报" }
+        val lspLive = xposedAlive && !MaskState.xposedStale()
         routeCard.addFull(
             routeRow(
                 act,
@@ -1407,27 +1392,26 @@ object Pages {
                 title = "LSPosed 模块",
                 desc = "进阶 · 需 Root/LSPosed：画进 SystemUI，清理后台也不影响",
                 status = when {
-                    !lspOk -> "未检测到 LSPosed 管理器"
-                    !xposedAlive -> "LSPosed 已装，但模块未生效（未收到 SystemUI 心跳）"
-                    MaskState.xposedStale() -> "模块在线，但 SystemUI 里还是旧版模块（v${MaskState.xposedModuleVersion().ifBlank { "?" }}，当前 App v${com.udcmask.app.BuildConfig.VERSION_NAME}）—— 需重启手机 / 重启 SystemUI 才会加载新算法"
+                    !lspOk -> "未检测到 LSPosed 管理器 · 点启用前往安装/管理"
+                    !xposedAlive -> if (channel == MaskState.CHANNEL_LSP)
+                        "已选择 F 通道 · 未收到模块心跳（启用模块/作用域后重启 SystemUI）"
+                    else "未收到模块心跳 · 模块未启用或未重启 SystemUI"
+                    MaskState.xposedStale() ->
+                        "算法版本不一致：SystemUI 内模块 v$moduleVer ≠ App 算法 v$curVer · 需重启 SystemUI / 手机"
                     channel == MaskState.CHANNEL_LSP ->
-                        if (enabled) "模块已生效 · 正随 SystemUI 绘制"
-                        else "模块已生效（总开关关着，暂不显示）"
-                    else -> "模块已生效，但当前是 A/B 通道 —— 点右侧切换，避免两层叠加"
+                        if (enabled) "正在运行 · 算法 v$curVer（与 App 一致）"
+                        else "模块已生效 · 算法 v$curVer（总开关关着，暂不显示）"
+                    else -> "模块已生效 · 算法 v$curVer（当前是 A/B 通道，点启用切换）"
                 },
-                ok = xposedAlive && !MaskState.xposedStale(),
-                active = channel == MaskState.CHANNEL_LSP && xposedAlive && !MaskState.xposedStale() && enabled,
-                muted = !xposedAlive || MaskState.xposedStale(),
-                action = when {
-                    xposedAlive && !MaskState.xposedStale() && channel != MaskState.CHANNEL_LSP -> "切到 LSPosed"
-                    xposedAlive && !MaskState.xposedStale() && channel == MaskState.CHANNEL_LSP -> "已启用"
-                    MaskState.xposedStale() -> "重启说明"
-                    else -> "看步骤"
-                },
+                ok = lspLive,
+                active = channel == MaskState.CHANNEL_LSP && lspLive && enabled,
+                muted = !lspLive,
+                action = if (channel == MaskState.CHANNEL_LSP && lspLive) "已启用" else "启用",
             ) {
                 when {
-                    MaskState.xposedStale() -> showLspDialog(act, lspOk)
-                    xposedAlive && channel != MaskState.CHANNEL_LSP -> {
+                    channel == MaskState.CHANNEL_LSP && lspLive ->
+                        act.toast("LSPosed 模块已生效，正由 SystemUI 绘制")
+                    lspLive && channel != MaskState.CHANNEL_LSP -> {
                         act.releasePreviewOwnership()
                         if (!MaskState.config.enabled) MaskState.edit { it.enabled = true }
                         MaskState.setChannel(MaskState.CHANNEL_LSP)
@@ -1435,13 +1419,28 @@ object Pages {
                         act.toast("已切到 LSPosed 通道（A/B 已停，避免两层叠加）")
                         act.recreateLater(300)
                     }
-                    channel == MaskState.CHANNEL_LSP && xposedAlive -> {
-                        act.toast("LSPosed 模块已生效，正由 SystemUI 绘制")
+                    else -> {
+                        // 直接打开 LSPosed 管理器；先选好 F 通道，模块生效回传心跳后
+                        // 界面会自动重建为「已启用」并开始由 SystemUI 绘制。
+                        act.releasePreviewOwnership()
+                        if (!MaskState.config.enabled) MaskState.edit { it.enabled = true }
+                        MaskState.setChannel(MaskState.CHANNEL_LSP)
+                        MaskService.stop(act)
+                        act.toast("已选择 F LSPosed；启用模块并重启 SystemUI 后自动生效")
+                        Priv.openLsposed(act)
+                        act.recreateLater(400)
                     }
-                    else -> showLspDialog(act, lspOk)
                 }
             },
             8f,
+        )
+        routeCard.addFull(
+            act.note(
+                "LSPosed 启用步骤：点「启用」打开 LSPosed 管理器 → 启用「屏下遮罩」模块 → 作用域勾选「系统界面(System UI)」→ 重启 SystemUI 或手机。\n" +
+                    "算法版本：本机 App v$curVer；SystemUI 内模块版本必须一致才算加载成功（不一致请重启 SystemUI / 手机）。",
+                C.dim,
+            ),
+            6f,
         )
 
         // ---- 遮罩权限卡到此结束：状态行 + 收卡 ----
@@ -1539,17 +1538,17 @@ object Pages {
                         act.recreateLater(400)
                     }
                 } else {
-                    AlertDialog.Builder(act, android.R.style.Theme_Material_Light_Dialog_Alert)
-                        .setTitle("没有 Root 也能用")
-                        .setMessage(
+                    act.cardDialog {
+                        title("没有 Root 也能用")
+                        message(
                             "A（悬浮窗）和 B（无障碍）都不需要 Root。\n\n" +
                                 "如果有 Root，可以额外做三件 A/B 做不到的事：\n" +
                                 "· 后台静默给权限，不用手点系统页面\n" +
                                 "· 加省电白名单，减少被杀\n" +
                                 "· 在 /data/local/tmp 装看门狗脚本，被杀后 30 秒自动拉起",
                         )
-                        .setPositiveButton("知道了", null)
-                        .show()
+                        button("知道了", primary = true)
+                    }
                 }
             },
             8f,
@@ -1581,9 +1580,9 @@ object Pages {
                 MaskState.channel == MaskState.CHANNEL_SERVICE && MaskService.running ->
                     "当前：A 路线在跑（悬浮窗层）"
                 MaskState.channel == MaskState.CHANNEL_LSP && MaskState.xposedAlive() && MaskState.xposedStale() ->
-                    "当前：F 路线在跑，但 SystemUI 里还是旧版模块（需重启手机 / SystemUI 加载新算法）"
+                    "当前：F 路线在跑，但算法版本不一致（SystemUI 模块 v${MaskState.xposedModuleVersion().ifBlank { "未上报" }} ≠ App v${com.udcmask.app.BuildConfig.VERSION_NAME}）· 需重启 SystemUI / 手机加载新算法"
                 MaskState.channel == MaskState.CHANNEL_LSP && MaskState.xposedAlive() ->
-                    "当前：F 路线在跑（LSPosed 模块 · SystemUI 已挂载）"
+                    "当前：F 路线在跑（LSPosed 模块 · 算法 v${com.udcmask.app.BuildConfig.VERSION_NAME}，与 App 一致）"
                 MaskState.channel == MaskState.CHANNEL_LSP ->
                     "当前：已选 LSPosed 通道，但还没收到模块心跳（模块未启用 / 未勾选系统界面 / 未重启 SystemUI）"
 
@@ -1639,41 +1638,48 @@ object Pages {
             "进阶保活 · 看门狗（需要 Root 或 Shizuku）",
             "被清理后每 28 秒自检并拉起服务、恢复无障碍；普通用户可跳过。",
         )
+        // 状态在构建时取一次：安装 / 卸载跑完都会 recreateCurrentPage()，
+        // 重建后按钮自然换成另一半，不会出现「装好了还留着蓝色安装按钮」。
+        val wdRunning = Priv.watchdogRunning()
+        val wdCan = rootOk || shizukuOk
         boostCard.addFull(
             statusRow(act, "保活守护（看门狗脚本）", {
-                val ok = Priv.watchdogRunning()
-                val can = rootOk || shizukuOk
                 Status(
                     when {
-                        ok -> "运行中 · 每 28 秒自检：App 进程被杀就拉起服务，并检查无障碍开关是否还在"
-                        can -> "未安装（有 ${if (rootOk) "Root" else "Shizuku"}，可装）：被杀/无障碍被系统断开后自动拉回"
-                        else -> "需要 Root 或 Shizuku 才能装；没有时靠系统闹钟约 15 分钟自检一次"
+                        wdRunning -> "运行中 · 每 28 秒自检：App 进程被杀就拉起服务，并检查无障碍开关是否还在"
+                        wdCan -> "未安装（有 ${if (rootOk) "Root" else "Shizuku"}，点下方按钮安装）"
+                        else -> "未安装 · 需要 Root 或 Shizuku 才能安装；没有时靠系统闹钟约 15 分钟自检一次"
                     },
-                    ok,
-                    if (ok) "停止" else if (can) "安装" else null,
+                    wdRunning,
+                    // 不再给「停止」入口：安装 / 卸载合并成下面那一个按钮，避免两个入口做同一件事
+                    null,
                 )
-            }) { st ->
-                act.runAsync({
-                    if (st.ok) Priv.removeWatchdog() else Priv.installWatchdog()
-                }) { log ->
-                    val head = log.lineSequence().firstOrNull { it.isNotBlank() } ?: log
-                    act.toast(head.take(90))
-                    showLog(log)
-                    Priv.watchdogRunning { act.recreateCurrentPage() }
-                }
-            },
+            }),
         )
-        boostCard.addFull(
-            act.button("彻底卸载看门狗（清理脚本、进程和开机自启）", primary = false, heightDp = 46f) {
+        // 安装与卸载只留一个：装好了只显示「卸载」，没装才显示「安装」，
+        // 两者都不成立（没有 Root / Shizuku）就置灰、不可点。
+        val watchdogBtn: TextView = when {
+            wdRunning -> act.dangerButton("彻底卸载看门狗（清理脚本、进程和开机自启）", heightDp = 46f) {
                 act.runAsync({ Priv.removeWatchdog() }) { log ->
                     val head = log.lineSequence().firstOrNull { it.isNotBlank() } ?: log
                     act.toast(head.take(90))
                     showLog(log)
                     Priv.watchdogRunning { act.recreateCurrentPage() }
                 }
-            },
-            8f,
-        )
+            }
+
+            wdCan -> act.button("安装 / 配置看门狗脚本", primary = true, heightDp = 46f) {
+                act.runAsync({ Priv.installWatchdog() }) { log ->
+                    val head = log.lineSequence().firstOrNull { it.isNotBlank() } ?: log
+                    act.toast(head.take(90))
+                    showLog(log)
+                    Priv.watchdogRunning { act.recreateCurrentPage() }
+                }
+            }
+
+            else -> act.disabledButton("安装看门狗脚本（需要 Root 或 Shizuku）", heightDp = 46f)
+        }
+        boostCard.addFull(watchdogBtn, 8f)
         col.addFull(boostCard, 12f)
 
         // ---- 日志 ----
@@ -1797,11 +1803,24 @@ object Pages {
         labels.add("⑤ 不想给悬浮窗 → 改走「无障碍」路线")
         actions.add { askEnableAccessibility(act) { startRoute(act, MaskState.CHANNEL_ACCESSIBILITY) } }
 
-        AlertDialog.Builder(act, android.R.style.Theme_Material_Light_Dialog_Alert)
-            .setTitle("选一种授权方式")
-            .setItems(labels.toTypedArray()) { _, i -> actions.getOrNull(i)?.invoke() }
-            .setNegativeButton("取消", null)
-            .show()
+        act.cardDialog {
+            title("选一种授权方式")
+            content {
+                labels.forEachIndexed { idx, label ->
+                    addView(
+                        context.dialogOption(label) {
+                            dialog.dismiss()
+                            actions.getOrNull(idx)?.invoke()
+                        },
+                        LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply { if (idx > 0) topMargin = context.dp(8f) },
+                    )
+                }
+            }
+            cancel("取消")
+        }
     }
 
     private fun grantOverlayByShell(act: MainActivity, onReady: () -> Unit) {
@@ -1843,67 +1862,44 @@ object Pages {
             }
         }
 
-        AlertDialog.Builder(act, android.R.style.Theme_Material_Light_Dialog_Alert)
-            .setTitle("怎么开启无障碍")
-            .setItems(labels.toTypedArray()) { _, i -> actions.getOrNull(i)?.invoke() }
-            .setNegativeButton("取消", null)
-            .show()
+        act.cardDialog {
+            title("怎么开启无障碍")
+            content {
+                labels.forEachIndexed { idx, label ->
+                    addView(
+                        context.dialogOption(label) {
+                            dialog.dismiss()
+                            actions.getOrNull(idx)?.invoke()
+                        },
+                        LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply { if (idx > 0) topMargin = context.dp(8f) },
+                    )
+                }
+            }
+            cancel("取消")
+        }
     }
 
     private fun secureOkNow(act: MainActivity): Boolean = Priv.hasSecureWrite(act)
 
     private fun showAdbDialog(act: MainActivity) {
         val text = Priv.adbCommandText()
-        val body = act.tv(text, 9.5f, C.text).apply {
-            typeface = android.graphics.Typeface.MONOSPACE
-            setLineSpacing(act.dpf(2f), 1f)
-            setTextIsSelectable(true)
-            setPadding(act.dp(14f), act.dp(6f), act.dp(14f), act.dp(6f))
-        }
-        val scroll = ScrollView(act).apply { addView(body) }
-        AlertDialog.Builder(act, android.R.style.Theme_Material_Light_Dialog_Alert)
-            .setTitle("ADB 命令（电脑上执行一次，重启不丢）")
-            .setView(scroll)
-            .setPositiveButton("复制全部") { _, _ ->
+        act.cardDialog {
+            title("ADB 命令（电脑上执行一次，重启不丢）")
+            content {
+                addView(
+                    context.dialogScrollText(text, mono = true, textSizeSp = 9.5f, maxHeightDp = 260f),
+                )
+            }
+            button("复制全部", primary = true) {
                 copy(act, text)
                 act.toast("已复制")
+                true
             }
-            .setNegativeButton("关闭", null)
-            .show()
-    }
-
-    /** LSPosed 路线说明：强调「怎么确认真的生效」与避免和 A/B 叠加 */
-    private fun showLspDialog(act: MainActivity, lspInstalled: Boolean) {
-        val msg = buildString {
-            appendLine("1. 先装 LSPosed（需要已解锁 + Magisk/KernelSU）")
-            appendLine("2. 本 App 本身就是模块：在 LSPosed 里启用「屏下遮罩」")
-            appendLine("3. 作用域勾选「系统界面(System UI)」")
-            appendLine("4. 重启系统界面（或重启手机）")
-            appendLine()
-            appendLine("重要：更新安装本 App 后，SystemUI 进程里仍在跑旧版模块，必须重启手机或重启 SystemUI")
-            appendLine("（Root：killall com.android.systemui / 或用 Shizuku「重启 SystemUI」）才会加载新算法。")
-            appendLine()
-            appendLine("怎么确认生效：本页 F 行显示「模块已生效 · 正随 SystemUI 绘制」且版本与本 App 一致才算真的挂上 ——")
-            append("这是模块从 SystemUI 发回的心跳，不是只看 LSPosed 管理器装没装。")
-            if (!lspInstalled) {
-                appendLine()
-                append("（当前没检测到 LSPosed 管理器，先完成第 1 步）")
-            } else {
-                appendLine()
-                append("若一直显示「模块未生效」：到 LSPosed → 日志里看有没有 [UDCMask] 的输出，")
-                append("确认模块已启用、作用域勾了系统界面、并真正重启过 SystemUI。")
-            }
+            cancel("关闭")
         }
-        val b = AlertDialog.Builder(act, android.R.style.Theme_Material_Light_Dialog_Alert)
-            .setTitle("LSPosed 路线怎么走")
-            .setMessage(msg)
-            .setNegativeButton("关闭", null)
-        if (lspInstalled) {
-            b.setPositiveButton("打开 LSPosed") { _, _ -> Priv.openLsposed(act) }
-        } else {
-            b.setPositiveButton("知道了", null)
-        }
-        b.show()
     }
 
     private fun openShizuku(act: MainActivity) {
@@ -1942,7 +1938,7 @@ object Pages {
                 "作者：lihe233\n" +
                     "项目地址：${Links.PROJECT_URL}\n" +
                     "B 站：${Links.BILI_SHORT_URL}\n\n" +
-                    "屏下遮罩 " + appVersion(act) + " · 通用屏下摄像头显示均匀性校正\n" +
+                    "App 版本 ${appVersion(act)} · 算法版本 v${com.udcmask.app.BuildConfig.VERSION_NAME} · 通用屏下摄像头显示均匀性校正\n" +
                     "原理：在摄像头区域叠一层可精确到 0.5px 的半透明遮罩，抵消该区域与周边屏幕的色差。\n" +
                     "配置只保存在本机应用私有目录，不上传任何数据。",
             ),
@@ -1999,30 +1995,6 @@ object Pages {
         )
         infoCard.addFull(
             act.button("从备份文件导入配置…", primary = false) { act.importBackup() },
-            8f,
-        )
-        infoCard.addFull(
-            act.button("复制当前配置 JSON", primary = false) {
-                copy(act, MaskState.config.toJson())
-                act.toast("已复制")
-            },
-            8f,
-        )
-        infoCard.addFull(
-            act.button("恢复本方向默认模板", primary = false) {
-                // 只把几何拉回默认，颜色 / 不透明度 / 羽化这些调了半天的不动：
-                // 上面「机位模板」列表本来就是这么做的（base = 当前配置），
-                // 这里以前直接 defaultFor() 会顺手把标定好的颜色和 α 清成默认值。
-                MaskState.set(
-                    Presets.list.first().build(
-                        size.x,
-                        size.y,
-                        act.resources.displayMetrics.density,
-                        MaskState.config,
-                    ),
-                )
-                act.toast("已恢复默认机位（颜色与不透明度保留）")
-            },
             8f,
         )
         infoCard.addFull(

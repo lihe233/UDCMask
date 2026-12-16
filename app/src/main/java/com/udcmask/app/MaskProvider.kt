@@ -32,6 +32,14 @@ import com.udcmask.core.MaskConfig
  */
 class MaskProvider : ContentProvider() {
 
+    private companion object {
+        /** 对外固定的列集合：任何一条早退分支都必须返回同一套列，模块按列名取值 */
+        val COLUMNS = arrayOf("json", "orientation", "width", "height", "version", "allow")
+
+        /** 零行的空游标：调用方 moveToFirst() 失败即退回「遮罩关闭」 */
+        fun emptyCursor(): MatrixCursor = MatrixCursor(COLUMNS)
+    }
+
     override fun onCreate(): Boolean {
         // ContentProvider.onCreate 早于 Application.onCreate：SystemUI 若在这个窗口来 query，
         // MaskState.channel 会读 ConfigStore 的 SharedPreferences —— 没初始化会在 Binder 线程
@@ -53,11 +61,11 @@ class MaskProvider : ContentProvider() {
         if (!callerTrusted()) {
             // 不抛异常：调用方（比如被注入的 SystemUI）拿不到行就会退回「遮罩关闭」，
             // 抛异常反而可能把宿主的 ContentObserver 链路打断
-            return MatrixCursor(arrayOf("json", "orientation", "width", "height", "version"))
+            return emptyCursor()
         }
-        val size = DeviceEnv.screenSize(context ?: return MatrixCursor(arrayOf("json")))
+        val size = DeviceEnv.screenSize(context ?: return emptyCursor())
         // 配置本身不落盘 testBackdrop/appForeground；LSPosed 模块在 SystemUI 进程里
-        // 只看 provider 这一份：App 在前台且非全屏校准时把 enabled 置 false 让它让位，
+        // 只看 provider 这一份：App 在前台时把 enabled 置 false 让它让位，
         // 行为与 A/B 悬浮层的 suppressed 一致，避免 LSP 遮罩盖住 App 自己的界面。
         // Provider 可能早于 Application.onCreate 被查询：init 之前 config 还是默认的
         // enabled=true 黑色遮罩，绝不能交出去（等 init 后 notifyChange 再重读）。
@@ -74,7 +82,7 @@ class MaskProvider : ContentProvider() {
         } else {
             raw.copy(enabled = false, testBackdrop = 0, showGuides = false)
         }
-        val c = MatrixCursor(arrayOf("json", "orientation", "width", "height", "version", "allow"))
+        val c = MatrixCursor(COLUMNS)
         c.addRow(
             arrayOf(
                 drawCfg.toRuntimeJson(),

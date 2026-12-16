@@ -57,10 +57,6 @@ object MaskState {
     var initialized: Boolean = false
         private set
 
-    @Volatile
-    var calibration: Boolean = false
-        private set
-
     /**
      * 本 App 是否在前台。
      *
@@ -90,7 +86,7 @@ object MaskState {
 
     /** 是否处于临时让位状态：本 App 在前台、锁屏、或摄像头占用，任一命中就整层不画。 */
     fun temporarilySuppressed(): Boolean =
-        (appForeground && !calibration) || screenOff || cameraInUse
+        appForeground || screenOff || cameraInUse
 
     fun setScreenOff(value: Boolean) {
         if (screenOff == value) return
@@ -232,25 +228,21 @@ object MaskState {
         //   · 曲线不足 → 无可补偿，等同关闭；
         //   · 手动改总不透明度 / RGB → 跟随开关被置 false，立即按手动值渲染，不会被曲线盖回。
         c.curveEnabled = followEffective(c)
-        // 总开关关闭（没启动遮罩）：全屏校准态和自动铺的测试底色必须一并收掉。
-        // 以前只关 enabled，calibration/testBackdrop 仍留在内存里：悬浮层若正处在
-        // 校准态（backdropEnabled=true + fullScreenBackdrop=true），即使“没启动遮罩”
-        // 也会整屏铺最后一次选的测试底色。
+        // 总开关关闭（没启动遮罩）：自动铺的测试底色必须一并收掉，
+        // 否则悬浮层即使“没启动遮罩”也会整屏铺最后一次选的测试底色。
         if (!c.enabled) {
-            if (calibration) calibration = false
             if (backdropAutoPrev >= 0) {
                 if (c.testBackdrop != 0) lastBackdrop = c.testBackdrop
                 backdropAutoPrev = -1
             }
             c.testBackdrop = 0
         }
-        // sceneBg 是随画面变化的运行时量：每次覆盖式修改都重新注入，
+        // sceneBg / calibrating 是随画面变化的运行时量：每次覆盖式修改都重新注入，
         // 保证悬浮层、App 预览、UI 读数拿到的是同一份「遮罩底下是什么颜色」。
-        c.sceneBg = sceneColorFor(c)
-        config = c
+        config = runtimeOf(c)
         dispatch()
         // LSPosed 那一层在 SystemUI 进程里，只认 provider 的 notifyChange 才会重读运行时 JSON。
-        // 以前只有 persistNow（260ms 防抖后）才通知：全屏校准拖动/微调（persist=false）、
+        // 以前只有 persistNow（260ms 防抖后）才通知：拖动/微调（persist=false）、
         // 自动铺/收测试底色这类不落盘的改动，F 通道要等到抬手或别的操作才跟上（发顿）。
         // 这里对 F 通道即时通知；A/B 通道走 Listener 本来就是实时的。
         if (channel == CHANNEL_LSP) notifyLsp()
@@ -265,15 +257,24 @@ object MaskState {
     private fun sceneColorFor(c: MaskConfig): Int =
         if (c.testBackdrop != 0) c.testBackdrop else (liveBackdrop ?: DarkScene.UNKNOWN_BG)
 
+    /**
+     * 注入运行时字段：底色（[MaskConfig.sceneBg]）+ 标定工具态（[MaskConfig.calibrating]）。
+     *
+     * 铺着测试底色 = 正在校色，此时不做暗场抑制（否则纯黑档 α 被压成 0，调了不生效）。
+     * 所有给 config 赋值的地方都必须走这里，否则两条口径会分叉。
+     */
+    private fun runtimeOf(c: MaskConfig): MaskConfig =
+        c.copy(sceneBg = sceneColorFor(c), calibrating = c.testBackdrop != 0)
+
     /** 关掉暗场抑制后本该生效的 α（把亮度曲线 / 亮度增益都算进来） */
     private fun rawAlpha(): Float =
-        config.copy(darkSuppress = false).effectiveAlpha(currentBrightness())
+        config.copy(darkSuppress = false, calibrating = false).effectiveAlpha(currentBrightness())
 
     /** 当前暗场系数与生效 α 的一句话说明，给 UI 显示 */
     fun darkSceneNote(): String = DarkScene.note(
         sceneColorFor(config),
         rawAlpha(),
-        config.darkSuppress,
+        config.suppressActive(),
     )
 
     /** 增量修改：edit { it.centerX += 0.5f } */
@@ -324,12 +325,8 @@ object MaskState {
     fun setAppForeground(value: Boolean) {
         if (appForeground == value) return
         appForeground = value
-        // 离开 App 就退出全屏校准：校准是临时工具态，残留的 calibration=true 会让
-        // 悬浮层永久不让位（temporarilySuppressed 含 !calibration）并整屏铺测试底色。
-        if (!value && calibration) {
-            calibration = false
-            autoBackdropOff()
-        }
+        // 离开 App 时收掉临时调试用的对照底色（页面 onPause 也会收，这里兜底）
+        if (!value) autoBackdropOff()
         // 回到桌面/别的 App：如果开着实时取色，立刻采集一帧，别等 8 秒轮询
         if (!value && ConfigStore.autoSampleScreen) {
             try {
@@ -343,23 +340,6 @@ object MaskState {
         } catch (t: Throwable) {
         }
         dispatch()
-    }
-
-    fun setCalibration(on: Boolean) {
-        // 校准必须在遮罩可用（enabled=true）的前提下才有窗口可点；否则校准态只是
-        // 一个看不见的残留在内存里的标志，后面任何一次铺色判断都会被它带偏。
-        if (on && !config.enabled) {
-            edit { it.enabled = true }
-        }
-        if (calibration == on) return
-        calibration = on
-        // 校准的目的就是看色差：进校准自动在遮罩位置铺一块对照底色。
-        // 这里只补不撤——退出全屏校准后还在校准页里，底色要留着，等离开页面再一起收。
-        if (on) autoBackdropOn()
-        dispatch()
-        // LSPosed（F）在 SystemUI 进程里按 provider 的 enabled/temporarilySuppressed 决定
-        // 是否让位，校准开关变化必须同步通知它重读；否则校准结束后 F 层仍按旧状态绘制。
-        notifyLsp()
     }
 
     /** 进调试场景时自动铺一块对照底色（记住原值，退出时还原；不落盘） */
@@ -595,10 +575,16 @@ object MaskState {
         val v = a.coerceIn(0f, 1f)
         val al = config.needAlphas()
         val mx = al.maxOrNull() ?: 0f
+        // 比例基准用**旧 α**，不是 max(e)：颜色 C_c = 255(1−e_c/α) 就是按旧 α 解出来的，
+        // 只有让 e_c 与 α 同比例缩放，颜色才原样保留。套用后 α 会向上取整到 n/255、比
+        // max(e) 略大，这时若拿 max(e) 当基准，比值会被改掉，颜色和三格读数就对不上了。
+        // （旧 α 读不到/为 0 的退化情况才退回 max(e)，保持老行为。）
+        val old = config.alpha.coerceIn(0f, 1f)
+        val base = if (old > 1e-4f) old else mx
         editManual {
             it.alpha = v
-            if (mx > 1e-4f && v > 1e-4f) {
-                val k = v / mx
+            if (mx > 1e-4f && base > 1e-4f && v > 1e-4f) {
+                val k = v / base
                 it.needRed = al[0] * k
                 it.needGreen = al[1] * k
                 it.needBlue = al[2] * k
@@ -695,7 +681,7 @@ object MaskState {
         // 真实画面变暗/变亮时，暗场系数必须立刻跟着变，悬浮层才会实时淡入淡出。
         // 校色页铺着测试底色时 sceneColorFor 优先认测试底色；常驻运行期才用实测值。
         // 换新对象而不是原地改字段：各通道监听者都拿着旧引用，原地改会漏刷新。
-        config = config.copy(sceneBg = sceneColorFor(config))
+        config = runtimeOf(config)
         dispatch()
         // LSPosed 那层在 SystemUI 进程里，只认 provider 的 notifyChange 才会重读运行时 JSON；
         // 不通知的话 sceneBg 永远停在旧值，OLED 暗场抑制在 F 通道上不会随实时屏色淡出。
@@ -743,9 +729,9 @@ object MaskState {
         // 入库，计算时自然生效，不需要任何确认框或二次写入。
         val lText = if (l.isFinite()) "亮度 ${BrightnessProbe.percentText(l)}" else "亮度不可用"
         val tag = if (smp.hasMeasurement()) " · 含实测合成色" else ""
-        // OLED 纯黑无色差：这类点只能当 (L=0, e=0) 锚点，不能当「黑底也要补偿」的样本
+        // 纯黑档同样是一档校色：标定工具态下不做暗场抑制，这一档记的 α 会进亮度曲线暗端。
         val darkTag = if (DarkScene.isOff(bg)) {
-            "\n注意：纯黑子像素全灭、理论上 Δ=0，此点仅作零补偿锚点，不参与分通道评分"
+            "\n纯黑档：这一档的 α 会作为亮度曲线最暗端的锚点（纯色底色下看不出效果，渐变底色下能看出来）"
         } else ""
         return calibSamples.size to "已记录 ${backdropLabel()} / $lText，共 ${calibSamples.size} 点$tag$darkTag"
     }
@@ -887,7 +873,7 @@ object MaskState {
             liveBackdrop = null
         }
         autoSampleNote = if (on) "精算已启用 · ${ConfigStore.sampleSummary()} · 按真实屏色算亮度；取不到则退回系统亮度估算" else "未启用 · 亮度走系统亮度估算（不截图）"
-        config = config.copy(sceneBg = sceneColorFor(config))
+        config = runtimeOf(config)
         dispatch()
         if (channel == CHANNEL_LSP) notifyLsp()
         // 立刻触发一次取色/停表：以前要等关机周期里那 8 秒轮询醒来，
@@ -952,7 +938,7 @@ object MaskState {
             testBackdrop = keepTestBackdrop,
         )
         // 保留当前实测屏色供暗场抑制（liveBackdrop 不落盘）
-        config = base.copy(sceneBg = sceneColorFor(base))
+        config = runtimeOf(base)
         dispatch()
         // 新方向配置要显式通知 LSP：flush() 的 notifyChange 发生在加载新配置之前，
         // SystemUI 若在那一刻读到的是旧方向，之后就不会再自动跟过来
@@ -966,7 +952,6 @@ object MaskState {
     fun resetAllLocal() {
         val app = App.instance
         handler.removeCallbacks(saveTask)
-        calibration = false
         backdropAutoPrev = -1
         liveBackdrop = null
         lastBackdrop = 0xFF666666.toInt()
@@ -983,7 +968,7 @@ object MaskState {
         }
         val loaded = loadSane(landscape, size.x, size.y, DeviceEnv.density(app))
         val fresh = loaded.copy(curveEnabled = followEffective(loaded))
-        config = fresh.copy(sceneBg = sceneColorFor(fresh))
+        config = runtimeOf(fresh)
         ConfigStore.markFirstRunDone()
         ConfigStore.saveConfig(landscape, fresh)
         dispatch()
@@ -1024,7 +1009,7 @@ object MaskState {
             curveEnabled = followEffective(loaded),
             testBackdrop = if (loaded.enabled) keepTestBackdrop else 0,
         )
-        config = base.copy(sceneBg = sceneColorFor(base))
+        config = runtimeOf(base)
         autoSampleNote = if (ConfigStore.autoSampleScreen) {
             "精算已启用 · ${ConfigStore.sampleSummary()} · 按真实屏色算亮度；取不到则退回系统亮度估算"
         } else {
@@ -1114,8 +1099,15 @@ object MaskState {
 
     /** 模块在 SystemUI 进程里调 MaskProvider.call("xposed_ping") 时调用 */
     fun noteXposedPing(moduleVer: String? = null) {
+        val wasAlive = xposedAlive()
+        val oldVer = xposedModuleVer
         xposedPingAt = System.currentTimeMillis()
         if (!moduleVer.isNullOrBlank()) xposedModuleVer = moduleVer
+        // 首次上线 / 版本变化（旧模块换成新算法）要主动刷新界面状态：
+        // 运行页的路线卡是构建时快照，不重建会一直停在「未生效 / 版本不一致」。
+        if (!wasAlive || oldVer != xposedModuleVer) {
+            handler.post { notifyChannelStateChanged() }
+        }
     }
 
     /** LSPosed 模块是否真的挂在 SystemUI 里（2.5 分钟内收到过心跳） */
@@ -1143,8 +1135,15 @@ object MaskState {
         else -> false
     }
 
-    /** 通道的存活状态变了（服务连上/断开）时，让界面重画一次 */
+    /** 通道存活状态变化计数：通知界面重建一次性快照（如服务刚连上） */
+    @Volatile
+    private var channelEpoch: Int = 0
+
+    fun channelStateEpoch(): Int = channelEpoch
+
+    /** 通道的存活状态变了（服务连上/断开 / 模块心跳）时，让界面重画一次 */
     fun notifyChannelStateChanged() {
+        channelEpoch++
         dispatch()
     }
 
@@ -1153,12 +1152,6 @@ object MaskState {
      * "该显示的显示、该让位的让位"，避免两条通道同时画导致颜色叠深。
      */
     fun setChannel(value: Int) {
-        // 换通道或停到 OFF 时退出全屏校准并收掉测试底色：校准窗口属于旧通道的
-        // 临时投影，不跟着撤掉的话会留下一个整屏铺色的无主悬浮窗。
-        if (calibration && (value != channel || value == CHANNEL_OFF)) {
-            calibration = false
-            autoBackdropOff()
-        }
         // 即使值没变也要 dispatch 一次：服务刚连上 / 权限刚授予时，
         // 各通道需要一次「该显示就显示」的指令，否则会停在半死状态。
         ConfigStore.channel = value

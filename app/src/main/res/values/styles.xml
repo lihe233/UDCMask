@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#FFF7F9FC</item>
         <item name="android:colorBackground">#FFF7F9FC</item>
+        <item name="android:alertDialogTheme">@android:style/Theme.Material.Light.Dialog.Alert</item>
         <item name="android:statusBarColor">#FFF7F9FC</item>
         <item name="android:navigationBarColor">#FFF7F9FC</item>
         <item name="android:windowLightStatusBar">true</item>
@@ -11,10 +12,10 @@
         <item name="android:windowAnimationStyle">@android:style/Animation.Activity</item>
     </style>
 
-    <!-- 相机实测页：全屏黑底，状态栏/导航栏透明，避免白条把屏幕最上一行推开 -->
+    <!-- 相机实测页：深灰底（不纯黑），状态栏/导航栏透明，避免白条把屏幕最上一行推开 -->
     <style name="MeasureTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FF000000</item>
-        <item name="android:colorBackground">#FF000000</item>
+        <item name="android:windowBackground">#FF161A20</item>
+        <item name="android:colorBackground">#FF161A20</item>
         <item name="android:statusBarColor">#00000000</item>
         <item name="android:navigationBarColor">#00000000</item>
         <item name="android:windowLightStatusBar">false</item>

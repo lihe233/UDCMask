@@ -84,9 +84,9 @@ class MaskAccessibilityService : AccessibilityService() {
             if (instance !== this@MaskAccessibilityService) return
             val enabled = try { ConfigStore.autoSampleScreen } catch (t: Throwable) { false }
             // 只在"遮罩确实需要按屏色工作"时才取色，省掉无谓截图：
-            //  - 熄屏 / 摄像头占用 / 本 App 前台操作 / 校准页：遮罩要么隐藏、要么用测试底色，实测屏色用不上；
+            //  - 熄屏 / 摄像头占用 / 本 App 前台操作：遮罩要么隐藏、要么用测试底色，实测屏色用不上；
             //  - 暗场抑制关闭时：底色也不参与渲染，取了没用。
-            val idle = MaskState.screenOff || MaskState.cameraInUse || MaskState.calibration ||
+            val idle = MaskState.screenOff || MaskState.cameraInUse ||
                 MaskState.appForeground || !MaskState.config.darkSuppress
             val now = System.currentTimeMillis()
             if (enabled && !idle && sampleFailures < 3 && !sampleBusy && now >= retryAt) {

@@ -72,7 +72,7 @@ data class MaskConfig(
     var red: Int = 0,
     var green: Int = 0,
     var blue: Int = 0,
-    var alpha: Float = 0.86f,
+    var alpha: Float = 0f,
 
     // ---- 边缘羽化（px）----
     var feather: Float = 0f,
@@ -102,11 +102,11 @@ data class MaskConfig(
     var showOutline: Boolean = false,
 
     /**
-     * 遮罩「看不见」时，顶部实况条是否画虚线框 + 提示胶囊。
+     * 遮罩「看不见」时，顶部实况条是否画虚线框标出它的位置。
      *
-     * 不透明度调得很低时，虚线框会压在色块上挡住对比色；
-     * 这时关掉它就能干净地看底色和合成色的接缝。默认开，保持原来的提示行为。
-     * 只影响 App 内预览，不参与补偿计算，也不影响点顶部一键恢复。
+     * 只画一个虚线框、不写任何文字：文字会同时压住遮罩和底色，看接缝时最要不得。
+     * 不透明度调得很低时虚线框仍会盖住对比色，这时关掉它就能干净地看底色和合成色的接缝。
+     * 默认开；只影响 App 内预览，不参与补偿计算，也不影响点顶部一键恢复。
      */
     var showHiddenHint: Boolean = true,
 
@@ -139,6 +139,9 @@ data class MaskConfig(
      * 屏下摄像头的色差只在子像素发光时出现（Δ ≈ (G−1)·B），纯黑 Δ=0；
      * 而常驻遮罩的 P=(1−α)B+αC 在 B=0 时会变成 P=αC，反而把黑画面点亮。
      * 开着这个开关才不会在纯黑画面上自己造出一块亮斑。见 [DarkScene]。
+     *
+     * 只在**常驻运行期**生效：校色页铺着测试底色时（[calibrating]）不抑制，
+     * 否则纯黑档的 α 会被压成 0，那一档根本没法校。见 [suppressActive]。
      */
     var darkSuppress: Boolean = true,
 
@@ -174,7 +177,22 @@ data class MaskConfig(
      * 瞬时状态，写进配置会让下次冷启动误用上一次的屏色；由 MaskState.set() 注入。
      */
     var sceneBg: Int = DarkScene.UNKNOWN_BG,
+
+    /**
+     * 标定工具态：校色页正铺着测试底色（[testBackdrop] != 0）。
+     *
+     * 工具态下**不做 OLED 暗场抑制**。原因很实际：抑制会把纯黑档的 α 直接缩到 0，
+     * 用户在「黑」这一档怎么拖不透明度都不生效，也就无从校这一档 —— 而渐变底色下
+     * 遮罩压在暗端是看得见的，纯黑档同样需要校色。
+     *
+     * 运行期（底色收掉之后）仍按 [darkSuppress] 正常抑制，纯黑画面不会被遮罩点亮。
+     * **不落盘**：与 [sceneBg] 一样是瞬时工具态，只由 `MaskState` 注入。
+     */
+    var calibrating: Boolean = false,
 ) {
+
+    /** 暗场抑制此刻是否生效：用户开关开着，且不在标定工具态 */
+    fun suppressActive(): Boolean = darkSuppress && !calibrating
 
     /** 计算最终生效的矩形（已包含四边独立扩展与整体缩放），结果写入 [out]。 */
     fun rect(out: RectF = RectF()): RectF {
@@ -240,7 +258,7 @@ data class MaskConfig(
         val baseA = curveBaseAlpha.coerceIn(1e-4f, 1f)
         val k = alpha.coerceIn(0f, 1f) / baseA
         val absA = (sampled.a.coerceIn(0f, 1f) * k).coerceIn(0f, 1f)
-        val factor = DarkScene.factorFor(bg, darkSuppress)
+        val factor = DarkScene.factorFor(bg, suppressActive())
         return (absA * factor).coerceIn(0f, 1f)
     }
 
@@ -287,9 +305,9 @@ data class MaskConfig(
         )
     }
 
-    /** 校色层（中性）的不透明度：真实 α₀ × OLED 暗场系数。 */
+    /** 校色层（中性）的不透明度：真实 α₀ × OLED 暗场系数（标定工具态下不抑制）。 */
     private fun baseMaskAlpha(bg: Int): Float =
-        DarkScene.apply(alpha.coerceIn(0f, 1f), bg, darkSuppress)
+        DarkScene.apply(alpha.coerceIn(0f, 1f), bg, suppressActive())
 
     /**
      * 亮度补偿的 S 刻度（−50..+50）：把「曲线目标 α」相对「校色基准层 (Cb, ab)」的差值，
@@ -591,6 +609,7 @@ data class MaskConfig(
         if (includeRuntime) {
             put("sb", sceneBg)
             put("tb", testBackdrop)
+            put("cal", calibrating)
         }
         // sceneBg 是运行时屏色，落盘时刻意不写（toJson -> includeRuntime=false）
     }.toString()
@@ -658,7 +677,7 @@ data class MaskConfig(
                     red = o.optInt("r", 0),
                     green = o.optInt("g", 0),
                     blue = o.optInt("b", 0),
-                    alpha = o.optDouble("a", 0.86).toFloat(),
+                    alpha = o.optDouble("a", 0.0).toFloat(),
                     feather = o.optDouble("fe", 0.0).toFloat(),
                     featherMode = o.optInt("fm", FEATHER_OUTER),
                     curveEnabled = o.optBoolean("ce", false),
@@ -678,6 +697,7 @@ data class MaskConfig(
                     // 冷启动保持 UNKNOWN_BG / 不铺，不能沿用上一次的屏色。
                     sceneBg = if (o.has("sb")) o.optInt("sb", DarkScene.UNKNOWN_BG) else DarkScene.UNKNOWN_BG,
                     testBackdrop = if (o.has("tb")) o.optInt("tb", 0) else 0,
+                    calibrating = o.optBoolean("cal", false),
                 ).sanitized()
             } catch (t: Throwable) {
                 MaskConfig()

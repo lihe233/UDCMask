@@ -18,7 +18,6 @@ object NotificationHelper {
     const val NOTIF_ID = 1001
 
     const val ACTION_STOP = "com.udcmask.app.STOP"
-    const val ACTION_CALIBRATE = "com.udcmask.app.CALIBRATE"
 
     fun createChannel(ctx: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -41,12 +40,6 @@ object NotificationHelper {
             Intent(ctx, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val calibrate = PendingIntent.getBroadcast(
-            ctx,
-            2,
-            Intent(ctx, NotificationActionReceiver::class.java).setAction(ACTION_CALIBRATE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val stop = PendingIntent.getBroadcast(
@@ -73,13 +66,6 @@ object NotificationHelper {
             .setContentIntent(open)
             .setOngoing(true)
             .setShowWhen(false)
-            .addAction(
-                Notification.Action.Builder(
-                    Icon.createWithResource(ctx, R.drawable.ic_stat_mask),
-                    "校准",
-                    calibrate,
-                ).build(),
-            )
             .addAction(
                 Notification.Action.Builder(
                     Icon.createWithResource(ctx, R.drawable.ic_stat_mask),

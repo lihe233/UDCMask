@@ -98,10 +98,10 @@ object LumDiff {
         var lo = 0f
         var hi = 1f
         // 24 次二分：区间压到 6e-8，远小于 8bit 一个码值对应的 α 分辨率
-        repeat(24) {
+        for (i in 0 until 24) {
             val mid = (lo + hi) * 0.5f
             val r = ratio(bg, mask, mid)
-            if (!r.isFinite()) return@repeat
+            if (!r.isFinite()) return Float.NaN
             val below = if (r1 <= r0) r > t else r < t
             if (below) lo = mid else hi = mid
         }

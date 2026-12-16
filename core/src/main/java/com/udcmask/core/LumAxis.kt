@@ -59,6 +59,7 @@ object LumAxis {
         if (!y.isFinite()) return "Y —（亮度/读数不可用）"
         val pctY = String.format("%.1f%%", y.coerceIn(0f, 1f) * 100f)
         if (y <= 0f) return "Y 0%（纯黑内容：不发光，任何遮罩都只会往回加光）"
+        if (!brightness.isFinite()) return "Y $pctY（系统亮度不可用，等效灰阶 —）"
         val code = codeOf(y, brightness)
         return "Y $pctY（等效白底灰阶 #${String.format("%02X", code)}）"
     }

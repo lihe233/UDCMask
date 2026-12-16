@@ -1,6 +1,5 @@
 package com.udcmask.app.ui
 
-import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -13,7 +12,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.Locale
@@ -24,6 +22,64 @@ import kotlin.math.roundToInt
 
 fun fmt(v: Float, decimals: Int = 1): String =
     String.format(Locale.US, "%.${decimals}f", v)
+
+/**
+ * 定宽的单行数值框：永远不换行，放不下时自动缩小字号。
+ *
+ * 数值框的宽度是固定的（不然滑杆会随读数长短来回抖），但读数位数会变：
+ * 总不透明度 0.00% → 100.00%、采样间隔 1800ms → 600000ms、四边 −0.5 → −4000.0 px。
+ * 写死宽度的 TextView 遇到多一位就被挤成两行、把整行撑高；这里统一兜住 ——
+ * 宽度够就用基准字号，不够就等比缩小（下限 [minScale]），宁可字小一点也不换行。
+ */
+class NumView(
+    ctx: Context,
+    sizeSp: Float,
+    color: Int,
+    mono: Boolean = true,
+    bold: Boolean = true,
+    private val minScale: Float = 0.62f,
+) : TextView(ctx) {
+
+    private val basePx = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_SP, sizeSp, resources.displayMetrics,
+    )
+    private val minPx = basePx * minScale
+    private val probe = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    init {
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, basePx)
+        setTextColor(color)
+        typeface = Typeface.create(
+            if (mono) Typeface.MONOSPACE else Typeface.DEFAULT,
+            if (bold) Typeface.BOLD else Typeface.NORMAL,
+        )
+        includeFontPadding = false
+        isSingleLine = true
+    }
+
+    override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {
+        super.onTextChanged(text, start, before, count)
+        refit()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        refit()
+    }
+
+    /** 按当前可用宽度重新定字号：够宽用基准字号，放不下才等比缩小 */
+    private fun refit() {
+        val t = text ?: return
+        val avail = width - paddingLeft - paddingRight
+        if (avail <= 0 || t.isEmpty()) return
+        probe.typeface = typeface
+        probe.textSize = basePx
+        val want = probe.measureText(t, 0, t.length)
+        val size = if (want <= avail) basePx
+        else (basePx * avail / want * 0.98f).coerceAtLeast(minPx)
+        if (abs(textSize - size) > 0.01f) setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
+    }
+}
 
 // ---------------------------------------------------------------------------
 // 卡片
@@ -93,17 +149,23 @@ class ParamRow(
             true
         }
 
-        valueView = context.tv("", 14f, C.accent, bold = true).apply {
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        valueView = NumView(context, 14f, C.accent).apply {
+            includeFontPadding = true
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
-            includeFontPadding = true
             background = rippleOf(roundRect(C.card2, context.dpf(9f)))
             setPadding(context.dp(10f), context.dp(9f), context.dp(10f), context.dp(9f))
             setOnClickListener { askInput() }
         }
-        val vLp = LayoutParams(context.dp(96f), ViewGroup.LayoutParams.WRAP_CONTENT)
+        // 宽度只增不减：原来 96dp 够用就保持 96dp（布局不变），参数范围变大、位数变多时
+        // 按实测加宽；再放不下由 NumView 缩字号兜底，不会被挤成两行。
+        val widest = maxOf(fmt(min, decimals), fmt(max, decimals), fmt(getter(), decimals))
+        val vW = maxOf(
+            context.dp(96f),
+            context.dp(context.textWidthDp(widest, 14f, mono = true, bold = true) + 22f),
+        ).coerceAtMost(context.dp(132f))
+        val vLp = LayoutParams(vW, ViewGroup.LayoutParams.WRAP_CONTENT)
         vLp.marginStart = context.dp(4f)
         vLp.marginEnd = context.dp(4f)
         addView(valueView, vLp)
@@ -279,6 +341,8 @@ class FineRow(
     private val onChange: (Float) -> Unit,
     /** 对数刻度：大跨度参数（如 1ms~10min 的采样间隔）在两端都保留可用分辨率 */
     private val logScale: Boolean = false,
+    /** 标签列宽度（dp）。0 = 按本行标签实测（不小于 58dp）。同一张卡里传同一个值，滑杆才对齐 */
+    private val labelWidthDp: Float = 0f,
 ) : LinearLayout(ctx) {
 
     /** 抬手落盘 */
@@ -294,7 +358,12 @@ class FineRow(
 
         val label = context.tv(labelText, 12.5f, C.sub)
         label.isSingleLine = true
-        addView(label, LayoutParams(context.dp(58f), ViewGroup.LayoutParams.WRAP_CONTENT))
+        // 标签列宽度：写死 58dp 会把「总不透明度」（5 个汉字 ≈ 62.5dp）截掉半个字，
+        // 所以按实测取宽、下限仍是 58dp（短标签的滑杆起点不变）。
+        // 同一张卡里传同一个 [labelWidthDp]，四行滑杆才会上下对齐。
+        val labelW = if (labelWidthDp > 0f) context.dp(labelWidthDp)
+        else maxOf(context.dp(58f), context.dp(context.textWidthDp(labelText, 12.5f) + 3f))
+        addView(label, LayoutParams(labelW, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         slider = MiniSlider(context, minV, maxV, snap, logScale = logScale)
         addView(
@@ -305,17 +374,24 @@ class FineRow(
             },
         )
 
-        valueView = context.tv("", 12.5f, C.accent, bold = true).apply {
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        valueView = NumView(context, 12.5f, C.accent).apply {
+            includeFontPadding = true
             gravity = Gravity.CENTER
             isClickable = true
             isFocusable = true
-            includeFontPadding = true
             background = rippleOf(roundRect(C.card2, context.dpf(9f)))
             setPadding(context.dp(6f), context.dp(8f), context.dp(6f), context.dp(8f))
             setOnClickListener { askInput() }
         }
-        addView(valueView, LayoutParams(context.dp(60f), ViewGroup.LayoutParams.WRAP_CONTENT))
+        // 数值框按「最长的可能读数」实测定宽：总不透明度 100.00% 比 99.99% 多一位，
+        // 框跟着加宽就不会被挤成两行。下限保持原来的 60dp（短读数的布局不变），
+        // 上限 84dp —— 采样间隔那种可以手填超长数字的字段，放不下由 NumView 缩字号兜底。
+        val widest = maxOf(text(minV), text(maxV), text(getter()))
+        val vW = maxOf(
+            context.dp(60f),
+            context.dp(context.textWidthDp(widest, 12.5f, mono = true, bold = true) + 14f),
+        ).coerceAtMost(context.dp(84f))
+        addView(valueView, LayoutParams(vW, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         // 数值右边的微调：一个减、一个加，每次正好一个步长（步长在「校准」页设）
         addView(
@@ -510,43 +586,52 @@ fun askNumber(
         setPadding(ctx.dp(14f), ctx.dp(11f), ctx.dp(14f), ctx.dp(11f))
         selectAll()
     }
-    val wrap = FrameLayout(ctx).apply {
-        setPadding(ctx.dp(20f), ctx.dp(10f), ctx.dp(20f), 0)
-        addView(input, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-    }
     val rangeTxt = if (max >= 1e9f) "≥ ${trimZero(min)}（可输入任意正整数）"
         else "范围 ${trimZero(min)} ~ ${trimZero(max)} · 支持小数（如 0.5）"
     val subtitle = ctx.tv(rangeTxt, 11f, C.sub)
     val holder = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        addView(wrap)
-        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.topMargin = ctx.dp(6f)
-        lp.leftMargin = ctx.dp(20f)
-        lp.rightMargin = ctx.dp(20f)
-        addView(subtitle, lp)
+        addView(
+            input,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        addView(
+            subtitle,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ctx.dp(6f) },
+        )
     }
 
-    val dlg = AlertDialog.Builder(ctx, android.R.style.Theme_Material_Light_Dialog_Alert)
-        .setTitle(title)
-        .setView(holder)
-        .setPositiveButton("应用", null)
-        .setNegativeButton("取消", null)
-        .create()
-    dlg.setOnShowListener {
-        dlg.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+    ctx.cardDialog {
+        title(title)
+        content {
+            addView(
+                holder,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        button("应用", primary = true) {
             val v = input.text.toString().trim().replace('，', '.').toFloatOrNull()
             if (v != null && !v.isNaN()) {
                 onOk(v.coerceIn(min, max))
-                dlg.dismiss()
+                true
             } else {
-                // 输入非法时不再静默关闭对话框（以前点「应用」直接消失，看着像没生效）
+                // 输入非法时不关闭对话框（以前点「应用」直接消失，看着像没生效）
                 input.error = "请输入数字，例如 0.5"
                 input.requestFocus()
+                false
             }
         }
+        cancel("取消")
     }
-    dlg.show()
 }
 
 private fun trimZero(v: Float): String {

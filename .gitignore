@@ -9,6 +9,9 @@ captures/
 .externalNativeBuild/
 .cxx/
 
+# ---- 离线构建用的本地 Gradle Home（缓存 / daemon / wrapper，几百 MB，不入库）----
+_build/
+
 # ---- 本地环境（路径/密码，绝不入库） ----
 local.properties
 keystore.properties
@@ -19,6 +22,9 @@ keystore.properties
 dist/
 *.apk
 *.aab
+
+# ---- 本机交接文档（含本机路径，不进公开仓库）----
+交接说明_*.md
 
 # ---- 系统 ----
 .DS_Store

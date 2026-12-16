@@ -60,30 +60,20 @@ class MaskService : Service() {
         syncVisibility()
         Watchdog.schedule(this)
         keepHandler.postDelayed(keepTask, 6_000L)
+        // 服务起来了：运行页的「已启用/启用」快照需要刷新
+        try { MaskState.notifyChannelStateChanged() } catch (_: Throwable) {
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             NotificationHelper.ACTION_STOP -> {
                 MaskState.setChannel(MaskState.CHANNEL_OFF)
-                MaskState.setCalibration(false)
                 MaskState.edit { it.enabled = false }
                 // 停了就把看门狗一起撤掉，否则它每 15 分钟还会把设备唤醒一次
                 Watchdog.cancel(this)
                 stopSelf()
                 return START_NOT_STICKY
-            }
-
-            NotificationHelper.ACTION_CALIBRATE -> {
-                // LSP 通道没有本服务的悬浮窗，标定态只会残留；校准入口只对 A/B 生效
-                if (MaskState.channel == MaskState.CHANNEL_SERVICE ||
-                    MaskState.channel == MaskState.CHANNEL_ACCESSIBILITY
-                ) {
-                    // 进校准前确保总开关是开的，否则窗口不显示（setCalibration 自己也会补）
-                    if (!MaskState.config.enabled) MaskState.edit { it.enabled = true }
-                    MaskState.setCalibration(true)
-                    syncVisibility()
-                }
             }
         }
         if (!foregroundStarted) startAsForeground()
@@ -105,11 +95,16 @@ class MaskService : Service() {
     }
 
     override fun onDestroy() {
+        val wasRunning = running
         running = false
         keepHandler.removeCallbacks(keepTask)
         MaskState.removeListener(listener)
         window?.hide()
         window = null
+        if (wasRunning) {
+            try { MaskState.notifyChannelStateChanged() } catch (_: Throwable) {
+            }
+        }
         super.onDestroy()
     }
 

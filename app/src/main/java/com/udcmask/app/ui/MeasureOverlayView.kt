@@ -152,7 +152,15 @@ class MeasureOverlayView(context: Context) : View(context) {
     }
 
     /** 选中线对应的**遮罩边界**（已扣掉线本身 1px，与实际套用一致） */
-    fun selectedValue(): Float = when (selected) {
+    fun selectedValue(): Float = edgeOf(selected)
+
+    /**
+     * 某条线对应的**遮罩边界**（线内侧那一侧）。
+     *
+     * 上/左线占格 [v, v+1)、下/右线占格 [v-1, v)，所以边界一律取线的内侧 1px：
+     * 与 [currentRect]、底部读数、最终写入配置的几何完全同源。
+     */
+    private fun edgeOf(dir: Int): Float = when (dir) {
         0 -> snap(top) + 1f
         1 -> snap(right) - 1f
         2 -> snap(bottom) - 1f
@@ -266,11 +274,13 @@ class MeasureOverlayView(context: Context) : View(context) {
         val gap = dpx(4f)
         tagText.textSize = spx(10.5f)
 
+        // 标签上的数字与底部读数同源：都报「实际套用边界」（线内侧 1px）且取整，
+        // 否则会出现"标签写 100.0、读数写 101"这种对不上的情况。
         val labels = arrayOf(
-            "上 " + one(top),
-            "右 " + one(right),
-            "下 " + one(bottom),
-            "左 " + one(left),
+            "上 " + one(edgeOf(0)),
+            "右 " + one(edgeOf(1)),
+            "下 " + one(edgeOf(2)),
+            "左 " + one(edgeOf(3)),
         )
 
         // 上线/下线/左线的标签放左侧边缘，右线放右侧边缘：
@@ -374,5 +384,6 @@ class MeasureOverlayView(context: Context) : View(context) {
         }
     }
 
-    private fun one(v: Float): String = String.format("%.1f", v)
+    /** 整像素读数；显式指定 Locale.US，避免部分语言把小数点写成逗号 */
+    private fun one(v: Float): String = String.format(java.util.Locale.US, "%.0f", v)
 }

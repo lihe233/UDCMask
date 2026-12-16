@@ -67,9 +67,17 @@ object ConfigStore {
     /**
      * 校色精度：校色页「总不透明度 / R/G/B」数值 −/+ 每次推进量，三档 0.01 / 0.1 / 1。
      * 与几何 nudgeStep 分开——几何按像素走，这里按颜色浓度走，互不影响。
+     *
+     * 读取时和 [nudgeStep] 一样吸附到最近一档：导入的备份 / 旧版本残留的其它值
+     * 不会变成「一点跳 50」这种离谱步长，而分段按钮的高亮也和实际步长保持一致。
      */
+    private val tuneSteps: List<Float> = listOf(0.01f, 0.1f, 1f)
+
     var tuneStep: Float
-        get() = sp.getFloat(K_TUNE_STEP, 0.01f)
+        get() {
+            val raw = sp.getFloat(K_TUNE_STEP, 0.01f)
+            return tuneSteps.minByOrNull { kotlin.math.abs(it - raw) } ?: 0.01f
+        }
         set(value) = sp.edit().putFloat(K_TUNE_STEP, value).apply()
 
     var lastPresetId: String
@@ -258,19 +266,46 @@ object ConfigStore {
                 else -> continue
             }
             when (k) {
-                K_CHANNEL -> values[k] = (v as Int).coerceIn(0, 3)
-                K_SAMPLE_INTERVAL -> values[k] = (v as Int).coerceAtLeast(1)
-                K_CALIB_SAMPLES -> try {
-                    org.json.JSONArray(v as String)
-                    values[k] = v
-                } catch (t: Throwable) {
-                    return "备份中的标定记录损坏"
+                K_CHANNEL -> {
+                    val iv = v as? Int ?: return "备份中的通道设置类型错误"
+                    values[k] = iv.coerceIn(0, 3)
                 }
-                K_PORTRAIT, K_LANDSCAPE -> try {
-                    MaskConfig.fromJson(v as String)
-                    values[k] = v
-                } catch (t: Throwable) {
-                    return "备份中的遮罩配置损坏（$k）"
+                K_SAMPLE_INTERVAL -> {
+                    val iv = v as? Int ?: return "备份中的采样间隔类型错误"
+                    values[k] = iv.coerceAtLeast(1)
+                }
+                K_STEP, K_TUNE_STEP -> {
+                    val fv = v as? Float ?: return "备份中的 $k 类型错误"
+                    if (!fv.isFinite()) return "备份中的 $k 数值无效"
+                    values[k] = fv
+                }
+                K_HIDE_NOTIF, K_AUTO_SAMPLE, K_SAMPLE_ADAPTIVE, K_FOLLOW, K_WATCHDOG -> {
+                    val bv = v as? Boolean ?: return "备份中的 $k 类型错误"
+                    values[k] = bv
+                }
+                K_PRESET, K_LUX -> {
+                    val sv = v as? String ?: return "备份中的 $k 类型错误"
+                    values[k] = sv
+                }
+                K_CALIB_SAMPLES -> {
+                    val sv = v as? String ?: return "备份中的标定记录类型错误"
+                    try {
+                        org.json.JSONArray(sv)
+                        values[k] = sv
+                    } catch (t: Throwable) {
+                        return "备份中的标定记录损坏"
+                    }
+                }
+                K_PORTRAIT, K_LANDSCAPE -> {
+                    val sv = v as? String ?: return "备份中的遮罩配置类型错误（$k）"
+                    try {
+                        // 先真正解析一次 JSON，避免坏字符串被 fromJson 静默吞成默认配置
+                        org.json.JSONObject(sv)
+                        MaskConfig.fromJson(sv)
+                        values[k] = sv
+                    } catch (t: Throwable) {
+                        return "备份中的遮罩配置损坏（$k）"
+                    }
                 }
                 else -> values[k] = v
             }

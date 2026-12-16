@@ -1,7 +1,6 @@
 package com.udcmask.app.ui
 
 import android.content.Context
-import android.graphics.Typeface
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -13,7 +12,7 @@ import com.udcmask.app.MaskState
  *
  * 为什么不用四行横排按钮：形状调整是**方向**操作，人的手和眼对上下左右有固定直觉，
  * 摆成菱形（上在上、下在下、左在左、右在右）比点「左 −0.5 / 左 +0.5」两排字快得多，
- * 也和相机取景页、全屏校准页共用同一套肌肉记忆。
+ * 也和相机取景页共用同一套肌肉记忆。
  *
  * 操作：菱形选一条边（高亮）→ 右边一对 −/+ 按步长推这条边；长按 ×10。
  * 中心圆始终显示「当前边 + 当前偏移」，不用回头找读数。
@@ -62,8 +61,7 @@ class EdgePanel(ctx: Context) : LinearLayout(ctx) {
         nameView = context.tv("", 11.5f, C.sub)
         col.addView(nameView, LayoutParams(-1, -2))
 
-        valueView = context.tv("", 21f, C.accent, bold = true).apply {
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        valueView = NumView(context, 21f, C.accent).apply {
             gravity = Gravity.START
         }
         col.addView(valueView, LayoutParams(-1, -2))
@@ -90,7 +88,8 @@ class EdgePanel(ctx: Context) : LinearLayout(ctx) {
     }
 
     private fun stepButton(text: String, sign: Float): TextView =
-        context.tv(text, 17f, C.text, bold = true).apply {
+        NumView(context, 17f, C.text, mono = false).apply {
+            this.text = text
             gravity = Gravity.CENTER
             background = rippleOf(roundRect(C.card2, context.dpf(10f)))
             isClickable = true

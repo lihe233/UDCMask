@@ -29,8 +29,9 @@ object ConfigReader {
                 if (allowIdx >= 0 && it.getInt(allowIdx) == 0) return MaskConfig(enabled = false)
                 // SystemUI 里的常驻遮罩永远不需要“测试底色”：testBackdrop 只是 App 内的
                 // 校准工具态，绝不跨进程带进来。清零后即便哪个版本误开了 backdropEnabled，
-                // 也不会把测试色整屏铺到桌面上。
-                MaskConfig.fromJson(it.getString(idx)).copy(testBackdrop = 0)
+                // 也不会把测试色整屏铺到桌面上。calibrating 同理：标定工具态下不抑制，
+                // 常驻层必须照常抑制，否则纯黑画面会被遮罩点亮。
+                MaskConfig.fromJson(it.getString(idx)).copy(testBackdrop = 0, calibrating = false)
             }
         } catch (t: Throwable) {
             MaskConfig(enabled = false)
