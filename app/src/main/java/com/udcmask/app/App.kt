@@ -1,15 +1,91 @@
 package com.udcmask.app
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.os.UserManager
 import com.udcmask.app.service.NotificationHelper
 
 class App : Application() {
+
+    /**
+     * 是否已经完成「解锁后初始化」（ConfigStore / MaskState / 服务恢复）。
+     *
+     * 进程可能在被用户解锁前就被拉起来（LSPosed 模块挂在 SystemUI 里，开机就会来查
+     * MaskProvider；Root 看门狗脚本也可能开机即跑），那时凭据加密存储（CE）还没解锁，
+     * 绝不能读写 SharedPreferences —— 见 [onCreate] 与 [initWithStorage]。
+     */
+    @Volatile
+    private var initialized = false
 
     override fun onCreate() {
         super.onCreate()
         installCrashLogger()
         instance = this
+        if (userUnlocked()) {
+            initWithStorage()
+        } else {
+            // 开机未解锁（Direct Boot / BFU）：凭据加密存储还不可用。
+            //
+            // 以前这里直接 init ConfigStore：在未解锁状态下 SharedPreferences 读不到
+            // 真实文件（被当成空配置），MaskState.init() 又会按「首次运行」把默认配置
+            // 写回内存——解锁后任何一次写入（apply/commit）就把磁盘上的真实配置整个
+            // 覆盖掉。用户看到的就是「切到 LSPosed 通道重启后，数据全没了、要重新
+            // 初始化、设置全丢」。
+            //
+            // 现在未解锁时进程保持惰性：不读不写任何应用数据，等解锁广播到了再完整
+            // 初始化；在此之前 MaskProvider 一律按「关闭」返回给 SystemUI。
+            registerUnlockReceiver()
+        }
+    }
+
+    private fun userUnlocked(): Boolean = try {
+        val um = getSystemService(UserManager::class.java)
+        um == null || um.isUserUnlocked
+    } catch (_: Throwable) {
+        // 查不到用户状态时不能把正常启动也挡死，按可用处理
+        true
+    }
+
+    private fun registerUnlockReceiver() {
+        val rcv = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != Intent.ACTION_USER_UNLOCKED) return
+                try {
+                    unregisterReceiver(this)
+                } catch (_: Throwable) {
+                }
+                if (userUnlocked()) initWithStorage()
+            }
+        }
+        try {
+            val filter = IntentFilter(Intent.ACTION_USER_UNLOCKED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(rcv, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(rcv, filter)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * 解锁后（或本来就是解锁状态启动）做完整初始化；幂等，可被
+     * 解锁广播 / MainActivity / Receiver 重复调用。
+     */
+    @Synchronized
+    fun initWithStorage() {
+        if (initialized) return
+        if (!userUnlocked()) return
         ConfigStore.init(this)
+        // ConfigStore.init 在存储未就绪（异常等）时不会把状态置为可用：
+        // 留着 initialized=false，等下一次 ensureInitialized() 再试，绝不能在
+        // 没读到真实配置的情况下继续往下走并写回默认值。
+        if (!ConfigStore.isReady()) return
+
         // 首次启动 / 刚清除过数据：如果之前用 Root 装过看门狗脚本，它不在应用数据目录里，
         // 清数据带不走，会继续把 App 和无障碍拉起来；这里顺手把它清掉
         val freshStart = ConfigStore.isFirstRun()
@@ -20,6 +96,7 @@ class App : Application() {
         // 命中时三条渲染通道都临时让位（见 MaskState.temporarilySuppressed）。
         com.udcmask.app.service.ScreenStateWatcher.start(this)
         restoreChannel()
+        initialized = true
         // 后台先把 root / 看门狗状态探一遍，避免「运行」页首次进入时卡顿
         Thread {
             try {
@@ -37,6 +114,15 @@ class App : Application() {
             } catch (t: Throwable) {
             }
         }.start()
+    }
+
+    /**
+     * 界面 / 广播入口兜底：进程若在未解锁时被拉起（还没走到解锁广播），
+     * 这里补一次初始化。返回是否已就绪；未就绪时调用方应直接返回。
+     */
+    fun ensureInitialized(): Boolean {
+        if (!initialized) initWithStorage()
+        return initialized
     }
 
     /**

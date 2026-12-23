@@ -24,7 +24,7 @@ object ConfigReader {
                 if (!it.moveToFirst()) return MaskConfig(enabled = false)
                 val idx = it.getColumnIndex("json")
                 if (idx < 0) return MaskConfig(enabled = false)
-                // 只有 App 当前选中 F·LSPosed 通道（allow=1）才画，避免与 A/B 层叠加
+                // 只有 App 当前选中 C·LSPosed 通道（allow=1）才画，避免与 A/B 层叠加
                 val allowIdx = it.getColumnIndex("allow")
                 if (allowIdx >= 0 && it.getInt(allowIdx) == 0) return MaskConfig(enabled = false)
                 // SystemUI 里的常驻遮罩永远不需要“测试底色”：testBackdrop 只是 App 内的

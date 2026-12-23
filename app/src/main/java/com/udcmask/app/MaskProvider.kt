@@ -44,6 +44,11 @@ class MaskProvider : ContentProvider() {
         // ContentProvider.onCreate 早于 Application.onCreate：SystemUI 若在这个窗口来 query，
         // MaskState.channel 会读 ConfigStore 的 SharedPreferences —— 没初始化会在 Binder 线程
         // 抛 UninitializedPropertyAccessException（未捕获会直接带走进程）。这里幂等补一次。
+        //
+        // 但开机未解锁（CE 存储不可用）时绝不能初始化：LSPosed 模块挂在 SystemUI 里，
+        // 开机解锁前就会来查本 provider，把进程提前拉起来；此时读写 SharedPreferences
+        // 只会读到空配置，随后按首次运行写回默认值会把用户真实配置覆盖掉。
+        // 未解锁时留给 App.initWithStorage() 在解锁后处理，这里保持不碰存储。
         try {
             context?.let { ConfigStore.init(it) }
         } catch (_: Throwable) {
@@ -71,7 +76,7 @@ class MaskProvider : ContentProvider() {
         // enabled=true 黑色遮罩，绝不能交出去（等 init 后 notifyChange 再重读）。
         val ready = MaskState.initialized
         val raw = if (ready) MaskState.config else MaskConfig(enabled = false)
-        // 只有主 App 当前明确选中 F 通道时才把"可绘制"配置交出去；
+        // 只有主 App 当前明确选中 C 通道（LSPosed）时才把"可绘制"配置交出去；
         // 通道为 OFF / A / B、或 App 在前台需要让位时，一律交 disabled + 无测试底色。
         // 这样即使 SystemUI 里还驻留着旧版模块（不认 allow 列），也绝不会在 App 界面
         // 或桌面上铺出遮罩/灰色测试底色。
@@ -107,7 +112,7 @@ class MaskProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         if (method == "xposed_ping") {
             if (callerTrusted()) {
-                MaskState.noteXposedPing(extras?.getString("v"))
+                MaskState.noteXposedPing(extras?.getString("v"), extras?.getString("b"))
                 return Bundle().apply { putBoolean("ok", true) }
             }
             return Bundle().apply { putBoolean("ok", false) }

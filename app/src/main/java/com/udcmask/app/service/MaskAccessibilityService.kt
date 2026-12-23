@@ -238,6 +238,9 @@ class MaskAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        // 存储未解锁/未初始化时先不接管：避免拿默认配置绘制或回写覆盖真实配置
+        val app = application as? com.udcmask.app.App
+        if (app != null && !app.ensureInitialized()) return
         // 重连成功了：上一次解绑排的延迟回连必须作废，否则会对新绑定再拉一次
         cancelPendingRevive()
         instance = this

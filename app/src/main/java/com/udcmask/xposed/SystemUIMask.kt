@@ -89,6 +89,10 @@ object SystemUIMask {
         ConfigReader.observe(ctx) { cfg ->
             v.config = cfg
             v.invalidate()
+            // App 每次初始化 / 回到前台 / 切通道都会 notifyChange 这个 URI：
+            // 收到就立刻回一次心跳。否则心跳循环有 60 秒间隔，App 大退重开后
+            // 要等下一拍才能确认模块在跑，期间一直显示黄色「未开启」。
+            requestPing(ctx)
         }
         startPing(ctx)
     }
@@ -96,24 +100,55 @@ object SystemUIMask {
     /**
      * 心跳：告诉主 App「模块真的挂进 SystemUI 并加上了窗口」。
      * 走主 App 的 ContentProvider.call("xposed_ping")，App 侧记时间戳，
-     * 「运行 → F」就能显示真实的生效状态，而不是只看 LSPosed 管理器装没装。
+     * 「运行」页就能显示真实的生效状态，而不是只看 LSPosed 管理器装没装。
      */
     private var pingStarted = false
+
+    /** 立即心跳的节流时间（elapsedRealtime）；拖动参数时 notifyChange 很密，不能每次都跨进程打 */
+    private val lastPingAt = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun sendPing(appCtx: Context) {
+        try {
+            val extras = android.os.Bundle().apply {
+                putString("v", com.udcmask.app.BuildConfig.VERSION_NAME)
+                putString("b", com.udcmask.app.BuildConfig.BUILD_STAMP)
+            }
+            appCtx.contentResolver.call(
+                android.net.Uri.parse("content://com.udcmask.app.mask/ping"),
+                "xposed_ping",
+                null,
+                extras,
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * 收到 App 的配置变更通知后立刻回一拍心跳。
+     * 放后台线程：App 进程可能刚被拉起，跨进程 call 会阻塞到 App 初始化完成，不能卡 SystemUI 主线程。
+     */
+    private fun requestPing(ctx: Context) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val prev = lastPingAt.get()
+        if (now - prev < 1500L) return
+        if (!lastPingAt.compareAndSet(prev, now)) return
+        val appCtx = ctx.applicationContext ?: ctx
+        Thread {
+            sendPing(appCtx)
+        }.apply {
+            isDaemon = true
+            name = "udcmask-lsp-ping-now"
+            start()
+        }
+    }
 
     private fun startPing(ctx: Context) {
         if (pingStarted) return
         pingStarted = true
         val appCtx = ctx.applicationContext ?: ctx
-        val uri = android.net.Uri.parse("content://com.udcmask.app.mask/ping")
         Thread {
             while (true) {
-                try {
-                    val extras = android.os.Bundle().apply {
-                        putString("v", com.udcmask.app.BuildConfig.VERSION_NAME)
-                    }
-                    appCtx.contentResolver.call(uri, "xposed_ping", null, extras)
-                } catch (_: Throwable) {
-                }
+                sendPing(appCtx)
                 try {
                     Thread.sleep(60_000L)
                 } catch (_: InterruptedException) {

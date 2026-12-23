@@ -9,6 +9,8 @@ import com.udcmask.app.MaskState
 class NotificationActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(ctx: Context, intent: Intent) {
+        val app = ctx.applicationContext as? com.udcmask.app.App
+        if (app != null && !app.ensureInitialized()) return
         when (intent.action) {
             NotificationHelper.ACTION_STOP -> {
                 MaskState.setChannel(MaskState.CHANNEL_OFF)

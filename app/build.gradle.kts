@@ -20,8 +20,11 @@ android {
         applicationId = "com.udcmask.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 118
-        versionName = "1.20.18"
+        versionCode = 119
+        versionName = "1.21.18"
+        // 同一 versionName 会反复出包；用构建时间戳区分「同版本号但不同次构建」，
+        // 供 LSP 模块心跳与本机 App 对比，避免 SystemUI 里还跑着旧构建却显示版本一致
+        buildConfigField("String", "BUILD_STAMP", "\"${System.currentTimeMillis()}\"")
     }
 
     if (keystorePropsFile.exists()) {

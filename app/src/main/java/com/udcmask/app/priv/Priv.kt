@@ -516,6 +516,7 @@ object Priv {
         "# UDCMask keep-alive：每 28 秒自检 App 进程 + 无障碍开关",
         "SVC=$PKG/$ACC_SVC",
         "while true; do",
+        "  if [ \"\$(getprop sys.boot_completed)\" != \"1\" ]; then sleep 10; continue; fi",
         "  if ! pm path $PKG >/dev/null 2>&1; then",
         "    rm -f $WATCHDOG_PATH /data/adb/service.d/udcmask_watchdog.sh",
         "    exit 0",

@@ -131,6 +131,12 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 进程若在开机未解锁时被 SystemUI 里的模块提前拉起，解锁后首次进界面要补一次初始化；
+        // 存储仍不可用（异常）时直接结束，不能在没读到真实配置的情况下继续建页面并写回默认值。
+        if (!(application as com.udcmask.app.App).ensureInitialized()) {
+            finish()
+            return
+        }
         goEdgeToEdge()
         buildShell()
         // 首次启动：先把引导页挂上去，再建主页。

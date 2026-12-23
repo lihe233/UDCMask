@@ -243,8 +243,8 @@ object MaskState {
         dispatch()
         // LSPosed 那一层在 SystemUI 进程里，只认 provider 的 notifyChange 才会重读运行时 JSON。
         // 以前只有 persistNow（260ms 防抖后）才通知：拖动/微调（persist=false）、
-        // 自动铺/收测试底色这类不落盘的改动，F 通道要等到抬手或别的操作才跟上（发顿）。
-        // 这里对 F 通道即时通知；A/B 通道走 Listener 本来就是实时的。
+        // 自动铺/收测试底色这类不落盘的改动，LSPosed（C 通道）要等到抬手或别的操作才跟上（发顿）。
+        // 这里对 C 通道即时通知；A/B 通道走 Listener 本来就是实时的。
         if (channel == CHANNEL_LSP) notifyLsp()
         if (persist) schedulePersist()
     }
@@ -684,7 +684,7 @@ object MaskState {
         config = runtimeOf(config)
         dispatch()
         // LSPosed 那层在 SystemUI 进程里，只认 provider 的 notifyChange 才会重读运行时 JSON；
-        // 不通知的话 sceneBg 永远停在旧值，OLED 暗场抑制在 F 通道上不会随实时屏色淡出。
+        // 不通知的话 sceneBg 永远停在旧值，OLED 暗场抑制在 C 通道上不会随实时屏色淡出。
         if (channel == CHANNEL_LSP) notifyLsp()
     }
 
@@ -1097,15 +1097,23 @@ object MaskState {
     @Volatile
     private var xposedModuleVer: String = ""
 
+    /** 发心跳的模块构建标识（同版本号不同次构建也区分得开） */
+    @Volatile
+    private var xposedModuleStamp: String = ""
+
     /** 模块在 SystemUI 进程里调 MaskProvider.call("xposed_ping") 时调用 */
-    fun noteXposedPing(moduleVer: String? = null) {
+    fun noteXposedPing(moduleVer: String? = null, moduleStamp: String? = null) {
         val wasAlive = xposedAlive()
-        val oldVer = xposedModuleVer
+        val oldSig = xposedModuleVer + "|" + xposedModuleStamp
         xposedPingAt = System.currentTimeMillis()
-        if (!moduleVer.isNullOrBlank()) xposedModuleVer = moduleVer
-        // 首次上线 / 版本变化（旧模块换成新算法）要主动刷新界面状态：
+        // 每次心跳都按本次上报重写（而不是「非空才覆盖」）：覆盖安装降级回旧模块、
+        // 旧模块不带版本号时，必须把残留的新版本号清掉，否则 xposedStale() 会误判成
+        // 「版本一致」，把正在跑的旧算法当成最新版。
+        xposedModuleVer = moduleVer?.trim().orEmpty()
+        xposedModuleStamp = moduleStamp?.trim().orEmpty()
+        // 首次上线 / 版本或构建变化（旧模块换成新算法）要主动刷新界面状态：
         // 运行页的路线卡是构建时快照，不重建会一直停在「未生效 / 版本不一致」。
-        if (!wasAlive || oldVer != xposedModuleVer) {
+        if (!wasAlive || oldSig != xposedModuleVer + "|" + xposedModuleStamp) {
             handler.post { notifyChannelStateChanged() }
         }
     }
@@ -1117,15 +1125,23 @@ object MaskState {
     /** SystemUI 里实际加载的模块版本（供界面判断是不是还在跑旧算法） */
     fun xposedModuleVersion(): String = xposedModuleVer
 
+    /** 模块上报的构建标识；空 = 旧构建/未上报 */
+    fun xposedModuleStamp(): String = xposedModuleStamp
+
+    /** 模块版本号与当前安装的 App 不一致 */
+    fun xposedVersionMismatch(): Boolean =
+        xposedModuleVer != com.udcmask.app.BuildConfig.VERSION_NAME
+
     /**
-     * 模块在线但版本比当前安装的 App 旧：模块跑在 SystemUI 进程里，覆盖安装不会
-     * 自动换掉已在运行的代码，必须重启手机或重启 SystemUI 才会加载新算法。
-     * 旧模块不带版本号（空串）也按旧版处理。
+     * 模块在线但跑的代码比当前安装的 App 旧：
+     *  · 版本号不同（旧版本模块）；或
+     *  · 版本号相同但不是同一次构建（同一 versionName 反复出包，SystemUI 里仍是旧构建）；
+     *  · 旧模块不带版本号/构建戳，一律按旧版处理。
      */
     fun xposedStale(): Boolean {
         if (!xposedAlive()) return false
-        val v = xposedModuleVer
-        return v != com.udcmask.app.BuildConfig.VERSION_NAME
+        return xposedVersionMismatch() ||
+            xposedModuleStamp != com.udcmask.app.BuildConfig.BUILD_STAMP
     }
 
     fun channelLive(): Boolean = when (channel) {

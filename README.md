@@ -11,7 +11,7 @@
 | 显示补偿 | 中心位置、宽高、四边独立扩展、整体缩放、旋转、形状（椭圆 / 圆角矩形 / 矩形）、圆角半径、边缘羽化；步长 0.01 / 0.1 / 1 / 10 像素，支持数值直接输入 |
 | 校色 | 纯红 / 纯绿 / 纯蓝三档分通道校色，一次解出公共不透明度与遮罩颜色；灰阶亮度曲线按屏幕亮度与底色自动补偿；独立亮度 S 刻度；OLED 暗场抑制 |
 | 校准辅助 | 相机实测位置（前置预览 + 四条 1px 辅助线，自动写回中心与宽高）；顶部实况条实时投影；18 档测试底色与 ΔE / 逐通道差值读数 |
-| 运行方式 | 悬浮窗（前台服务）、无障碍、Shizuku、Root、ADB、LSPosed（SystemUI 内模块）六条并列通道，任选其一即可运行；Root / Shizuku 下可安装看门狗保活脚本 |
+| 运行方式 | 悬浮窗（前台服务）、无障碍、LSPosed（SystemUI 内模块）、Shizuku、Root、ADB 六条并列通道，任选其一即可运行；Root / Shizuku 下可安装看门狗保活脚本 |
 | 数据 | 配置仅保存在应用私有目录，按横竖屏分别保存；支持导出 / 导入备份与清除全部配置 |
 
 **系统要求**：Android 8.0（API 26）及以上。安装包见仓库 Releases。
@@ -26,14 +26,14 @@
 |---|---|
 | 屏下摄像头机型通用 | 不写死任何机型参数；位置/尺寸/形状全参数化 + 按屏幕比例的机位模板 |
 | 自由调整遮罩位置与大小 | `校准 → 位置 / 尺寸` 卡方向键、步长、滑杆与数值输入；或「相机实测位置」量出黑块后微调 |
-| 多种权限下的运行策略 | `运行` 页：Root / Shizuku / ADB / LSPosed / 无障碍 / 悬浮窗 六条通道 |
+| 多种权限下的运行策略 | `运行` 页六条通道：A 悬浮窗 + 前台服务 / B 无障碍 / C LSPosed 三选一，进阶 D Shizuku / E Root / F ADB（免手点授权与加强保活） |
 | 最小 0.5px 偏移与放大 | 几何量全 float 直绘 + AA；步长可选 0.1/0.5/1/5/10 |
 | 上下左右半像素微调 | `校准 → 位置` 卡菱形方向键与步长切换 |
 | 手动输入数值做大调整 | 每个参数都能点数值弹出输入框（可输入任意小数） |
 | 四边独立扩展（圆→椭圆） | `校准 → 尺寸 · 四边独立`：菱形选边（左/上/右/下）+ 下方 −/+ 按步长推，长按 ×10 |
 | 整体缩放 | `校准 → 尺寸 · 整体缩放`：百分比 + 滑杆 + 输入框 |
 | 所有可调项都有数字和输入框 | 每个 `ParamRow` = 标签 + `−` + 可点数值 + `+`，长按 `±` 走 10 倍步长 |
-| 授权是"多条并列"而不是全选 | `运行` 页 6 条路线任选一条；A/B 自身即可运行，C/D/E 只是帮你免手动开 A/B，F 最抗杀 |
+| 授权是"多条并列"而不是全选 | `运行` 页 6 条路线任选一条；A/B/C 自身即可运行，D/E/F 只是帮你手动开权限、加强保活；C（LSPosed）最抗杀 |
 | 调位置/大小/颜色时在摄像头位置实时显示 | 进「校准」「校色」页自动把那层真实遮罩投到屏幕上（状态胶囊显示「实时投影中」），改一个数值顶部立刻变 |
 | 校色：三通道 α 一条链 | 每通道一个 α（e_c，纯红/绿/蓝档记录即入库）→ **公共 α = max(e)** → `C_c = 255(1 − e_c/α)`：浓度与三个颜色值同一次算出，最难那色落纯黑。三格一样 ⇒ C 全 0。套用全程本地计算，不取色不截屏。亮度曲线横轴是实际发光 Y |
 | 亮度 S 与色差分家（1.19.49 重做） | 亮度是独立的一层**黑↔白颜色混合**：刻度 g∈[−50,+50]，w=g/50；正 → 向白混（提亮），负 → 向黑混（压暗），±50 直达纯白/纯黑，0 中性。与 α₀、R/G/B、曲线是否接管都无关（α₀=0 也照常有方向）。合成进单层：`a_out=a_v+a_m(1−a_v)`、`C_out=(a_v·C_v+a_m(1−a_v)·C_m)/a_out`，`a_m`/`C_m` 是校色层（α₀ / C₀，曲线接管时按底色压暗）。真实 α₀/C₀ 永不改写；曲线接管时自动刻度 g=sGauge(brightnessS(...)) 驱动同一混合，未接管时自动值=0，拖动只预览、松手回自动 |
@@ -72,17 +72,17 @@ bottom = cy + h/2 + edgeBottom
 
 | 策略 | 需要什么 | 保活能力 | 说明 |
 |---|---|---|---|
-| **前台服务 + 悬浮窗** | `SYSTEM_ALERT_WINDOW` | ★★★ | 默认通道。`START_STICKY` + 常驻通知 + 15 分钟看门狗闹钟 |
-| **无障碍服务** | 无障碍开关 | ★★ | 免悬浮窗权限；`TYPE_ACCESSIBILITY_OVERLAY` 层级通常比应用悬浮窗高，遮罩在状态栏区域更不容易被压住 |
-| **Root** | Magisk/KernelSU | ★★★★★ | 一键：`appops` 放行、`pm grant`、省电白名单、自动开无障碍、`/data/local/tmp` 守护脚本（每 30s 检查进程，被杀就 `am start-foreground-service`） |
-| **ADB（一次性）** | 电脑 + 数据线 | ★★★★ | 生成命令直接复制，`pm grant WRITE_SECURE_SETTINGS` 是持久的，之后 App 能自己改设置 |
-| **Shizuku** | 已启动的 Shizuku | ★★★★ | 拿 shell 身份跑上面同一套命令，不需要 root 也不用连电脑 |
-| **LSPosed 模块** | LSPosed + 重启系统界面 | ★★★★★ | 遮罩直接画在 SystemUI 进程里，只要系统界面活着就在，几乎杀不掉 |
+| **A · 前台服务 + 悬浮窗** | `SYSTEM_ALERT_WINDOW` | ★★★ | 默认通道。`START_STICKY` + 常驻通知 + 15 分钟看门狗闹钟 |
+| **B · 无障碍服务** | 无障碍开关 | ★★ | 免悬浮窗权限；`TYPE_ACCESSIBILITY_OVERLAY` 层级通常比应用悬浮窗高，遮罩在状态栏区域更不容易被压住 |
+| **C · LSPosed 模块** | LSPosed + 重启系统界面 | ★★★★★ | 遮罩直接画在 SystemUI 进程里，只要系统界面活着就在，几乎杀不掉 |
+| **D · Shizuku** | 已启动的 Shizuku | ★★★★ | 拿 shell 身份跑一键配置命令，不需要 root 也不用连电脑 |
+| **E · Root** | Magisk/KernelSU | ★★★★★ | 一键：`appops` 放行、`pm grant`、省电白名单、自动开无障碍、`/data/local/tmp` 守护脚本（每 28s 检查进程，被杀就 `am start-foreground-service`） |
+| **F · ADB（一次性）** | 电脑 + 数据线 | ★★★★ | 生成命令直接复制，`pm grant WRITE_SECURE_SETTINGS` 是持久的，之后 App 能自己改设置 |
 
 > **这六条是并列关系，任选一条就能跑，不需要全部授权。**
-> A（悬浮窗）和 B（无障碍）本身就能独立工作；C / D / E 的作用是"帮你不必手动去系统页面点授权、顺便装看门狗"；F 是把你从"后台服务"升级成"系统界面的一部分"。
-> 想更稳推荐直接用 LSPosed 单通道（F）：1.19.54 起 A/B 与 LSPosed 互斥——
-> 只有选中 F 通道（`channel=3`）时 SystemUI 里的模块才绘制，避免两层叠加变深；
+> A（悬浮窗）、B（无障碍）、C（LSPosed）本身就能独立工作；D / E / F 的作用是"帮你不必手动去系统页面点授权、顺便装看门狗"。
+> 想更稳推荐直接用 C（LSPosed）单通道：A/B 与 LSPosed 互斥——
+> 只有选中 C 通道（`channel=3`）时 SystemUI 里的模块才绘制，避免两层叠加变深；
 > 遮罩总开关关掉 = 所有路线都不画。
 
 ### 各通道的窗口层级
@@ -162,7 +162,7 @@ Xposed API 用 `compileOnly` 引进来，运行时不打包，不会和注入的
 
 签名用的是工程根目录的 `keystore.jks`（密码写在 `keystore.properties`，仅供自己用；要发布请换成自己的密钥）。
 
-已构建好的产物见交接目录 `APK安装包/`（当前版本 `UDCMask-1.20.18.apk`）；源码仓库：https://github.com/lihe233/UDCMask 。
+已构建好的产物见交接目录 `APK安装包/`（当前版本 `UDCMask-1.21.18.apk`）与仓库 Releases；源码仓库：https://github.com/lihe233/UDCMask 。
 
 ---
 
@@ -541,3 +541,53 @@ Xposed API 用 `compileOnly` 引进来，运行时不打包，不会和注入的
 
 复核后判定**不是** bug（未改）：`MaskService.onCreate` 先置 `running=true` 再 `startAsForeground()`（失败时 `onStartCommand` 会重试）；
 `MeasureActivity.onDestroy` 先 `super` 再关相机（回调都在后台线程且有 `cameraWanted` 门控）。
+
+## 二十、1.21.18：通道重排、LSPosed 状态与心跳、未解锁数据保护
+
+### 运行页与通知
+
+- 六条路线统一按字母排序：`A 悬浮窗 + 前台服务`、`B 无障碍`、`C LSPosed（原 F）`；进阶 `D Shizuku（原 C）`、
+  `E Root（原 D）`、`F ADB（原 E）`；运行页、引导页、帮助文案与注释同步。
+- 通道热切换后常驻通知立即重建文案（`MaskService.notifiedChannel` 记录当前通道，仅在变化时 `notify` 一次）：
+  修复从无障碍切到悬浮窗 / LSPosed 后通知一直显示旧通道名的问题。
+- 状态行配色统一：`routeRow` 文字保持默认灰/次级色，`tone` 只作用于状态圆点；算法版本提示收敛为运行页
+  独立一行 `xposedVersionLine`（未开启黄、一致绿、不一致红加粗），去掉 C 行状态与 `stateLine` 里的重复文案。
+- 运行页 C 行判定改为**心跳优先于管理器包名**：LSPatch / 改名版管理器下不再误报「未检测到管理器」；
+  未收到心跳时的等待轮询也不再以 `lspOk` 为前提。
+
+### LSPosed 模块心跳与版本校验
+
+- 模块在 SystemUI 中收到 App 的 `notifyChange(CONFIG_URI)`（初始化 / 回前台 / 切通道）时立即回一拍
+  `xposed_ping`（`requestPing()` 节流 1.5s、独立后台线程），不再只依赖 60s 定时循环；App 大退重开后
+  无需等待下一拍即可显示已生效。
+- 心跳每次重写版本号与构建戳（`v` + `b`）：旧模块不带版本号时清掉残留值，避免降级后误判一致。
+- 新增 `BuildConfig.BUILD_STAMP`（构建时间戳）：同一 `versionName` 反复出包时也能识别「同版本号但不是同一次构建」，
+  `xposedStale()` 按版本号或构建戳任一不一致判定；运行页与引导页分别提示版本不一致 / 旧构建，均需重启 SystemUI。
+- `OnboardingScreen` 对 C 的 ready 判定只看心跳与新鲜度；完成时 B 路线补 `MaskService.start`，C 路线补
+  `MaskService.stop`。LSPosed 管理器点不动的解决办法写入运行页卡片与「更多 → 使用帮助」。
+
+### 未解锁数据保护与初始化门控
+
+- 根因：进程在开机未解锁（Direct Boot / BFU）时被 SystemUI 模块或看门狗提前拉起，CE 存储不可用，
+  旧代码直接 `ConfigStore.init` 读到空配置并写回默认值，覆盖真实配置。修复：
+  - `ConfigStore` 增加 `inited` / `isReady()` / `storageUnlocked()`：未解锁不初始化，读写入口统一走 `write {}`；
+  - 每次写配置同步刷新配置镜像 `filesDir/udcmask_config_mirror.json`（临时文件 + `fsync` + 原子改名）；
+    启动时若主 prefs 连 `first_run_done` 都没有但镜像存在，自动 `importBackupJson` 恢复并补回引导完成态；
+  - `App` 增加 `initialized` 与 `initWithStorage()`（幂等、`@Synchronized`），未解锁时等 `ACTION_USER_UNLOCKED`
+    再初始化；`MainActivity`、`MaskService`、`MaskAccessibilityService`、`MaskProvider`、各 Receiver 入口
+    均先 `ensureInitialized()`，未就绪直接返回 / `stopSelf` / `finish`；
+  - `Priv.watchdogScript()` 首行等待 `sys.boot_completed == 1` 再动作；
+  - `MaskService.onStartCommand` 补 `!running` 兜底，避免 `onCreate` 提前退出后出现半初始化服务。
+
+### 全量审计修复
+
+- `MaskState.noteXposedPing` 空版本清残留；`Pages.run` C 行状态优先级 / 轮询条件；`OnboardingScreen` C 就绪判定与
+  B/C 服务启停；`MaskService.onStartCommand` 竞态兜底。
+- 其余模块（配置备份导入校验、Provider 访问控制、渲染内核、双曲线/通道校色算法、采样状态机、看门狗脚本转义与
+  进程探测、界面延迟任务清理）逐一复核未发现需修改问题。
+
+### 构建
+
+- `:app:assembleRelease` 通过；`tools/check_unmounted.py` 通过；签名证书 SHA-256 `f1f37963…155f5` 一致。
+- versionCode `119` / versionName `1.21.18`；APK 901,033 字节，
+  SHA-256 `2273a5f00132538542553aa668bc1c0cca0cbc04cb697f156106cf6ad7fee97d`。

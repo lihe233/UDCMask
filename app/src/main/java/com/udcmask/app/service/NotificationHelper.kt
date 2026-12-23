@@ -51,6 +51,8 @@ object NotificationHelper {
 
         val mode = when (channel) {
             MaskState.CHANNEL_ACCESSIBILITY -> "无障碍通道"
+            MaskState.CHANNEL_LSP -> "LSPosed 通道"
+            MaskState.CHANNEL_OFF -> "已停止"
             else -> "前台服务通道"
         }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

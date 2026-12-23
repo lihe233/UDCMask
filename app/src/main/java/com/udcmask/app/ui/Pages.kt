@@ -1137,14 +1137,15 @@ object Pages {
         if (!rootOk) {
             Priv.reprobeRootAsync { ok -> if (ok) act.recreateCurrentPage() }
         }
-        // LSP 已装但还没收到心跳：轮询等待，一旦 SystemUI 模块挂上就重建显示「已生效」
-        if (lspOk && !xposedAlive) {
-            var jumped = false
-            act.registerLiveTicker {
-                if (!jumped && MaskState.xposedAlive()) {
-                    jumped = true
-                    act.recreateCurrentPage()
-                }
+        // LSP 模块心跳状态变化（未生效→生效，或心跳超时→失效）都要重建页面：
+        // 路线卡与版本行是构建时快照，不能只等下一次配置变更。
+        // 不依赖 lspOk（是否装了 org.lsposed.manager）：LSPatch / 改名版管理器下包名不同。
+        var lastAlive = xposedAlive
+        act.registerLiveTicker {
+            val nowAlive = MaskState.xposedAlive()
+            if (nowAlive != lastAlive) {
+                lastAlive = nowAlive
+                act.recreateCurrentPage()
             }
         }
 
@@ -1302,7 +1303,7 @@ object Pages {
         val routeCard = Card(
             act,
             "遮罩权限 · 选一种运行方式",
-            "A / B / F 三选一即可；普通用户选 A 或 B，有 LSPosed 环境再选 F。",
+            "A / B / C 三选一即可；普通用户选 A 或 B，有 LSPosed 环境再选 C。",
         )
 
         // ---- A 悬浮窗 ----
@@ -1381,31 +1382,37 @@ object Pages {
             8f,
         )
 
-        // ---- F LSPosed ----
-        val curVer = com.udcmask.app.BuildConfig.VERSION_NAME
-        val moduleVer = MaskState.xposedModuleVersion().ifBlank { "未上报" }
+        // ---- C LSPosed ----
         val lspLive = xposedAlive && !MaskState.xposedStale()
         routeCard.addFull(
             routeRow(
                 act,
-                tag = "F",
+                tag = "C",
                 title = "LSPosed 模块",
                 desc = "进阶 · 需 Root/LSPosed：画进 SystemUI，清理后台也不影响",
+                // 心跳（模块真的挂上了）优先于「装没装管理器」：LSPatch / 改名版管理器下
+                // org.lsposed.manager 不存在，但模块已经生效，不能判成「未检测到管理器」。
                 status = when {
-                    !lspOk -> "未检测到 LSPosed 管理器 · 点启用前往安装/管理"
-                    !xposedAlive -> if (channel == MaskState.CHANNEL_LSP)
-                        "已选择 F 通道 · 未收到模块心跳（启用模块/作用域后重启 SystemUI）"
-                    else "未收到模块心跳 · 模块未启用或未重启 SystemUI"
-                    MaskState.xposedStale() ->
-                        "算法版本不一致：SystemUI 内模块 v$moduleVer ≠ App 算法 v$curVer · 需重启 SystemUI / 手机"
+                    xposedAlive && MaskState.xposedStale() -> "模块已生效 · 正在使用旧算法"
+                    xposedAlive && channel == MaskState.CHANNEL_LSP ->
+                        if (enabled) "正在运行" else "模块已生效（总开关关着，暂不显示）"
+                    xposedAlive -> "模块已生效（当前是 A/B 通道，点启用切换）"
+                    !lspOk -> if (channel == MaskState.CHANNEL_LSP)
+                        "已选择 C 通道 · 未检测到 LSPosed 管理器，也未收到模块心跳"
+                    else "未检测到 LSPosed 管理器 · 点启用前往安装/管理"
                     channel == MaskState.CHANNEL_LSP ->
-                        if (enabled) "正在运行 · 算法 v$curVer（与 App 一致）"
-                        else "模块已生效 · 算法 v$curVer（总开关关着，暂不显示）"
-                    else -> "模块已生效 · 算法 v$curVer（当前是 A/B 通道，点启用切换）"
+                        "已选择 C 通道 · 未收到模块心跳（启用模块/作用域后重启 SystemUI）"
+                    else -> "未收到模块心跳 · 模块未启用或未重启 SystemUI"
                 },
                 ok = lspLive,
                 active = channel == MaskState.CHANNEL_LSP && lspLive && enabled,
                 muted = !lspLive,
+                // 未开启=黄，版本一致=绿，版本不一致=红
+                tone = when {
+                    !xposedAlive -> C.warn
+                    MaskState.xposedStale() -> C.danger
+                    else -> C.ok
+                },
                 action = if (channel == MaskState.CHANNEL_LSP && lspLive) "已启用" else "启用",
             ) {
                 when {
@@ -1420,13 +1427,13 @@ object Pages {
                         act.recreateLater(300)
                     }
                     else -> {
-                        // 直接打开 LSPosed 管理器；先选好 F 通道，模块生效回传心跳后
+                        // 直接打开 LSPosed 管理器；先选好 C 通道，模块生效回传心跳后
                         // 界面会自动重建为「已启用」并开始由 SystemUI 绘制。
                         act.releasePreviewOwnership()
                         if (!MaskState.config.enabled) MaskState.edit { it.enabled = true }
                         MaskState.setChannel(MaskState.CHANNEL_LSP)
                         MaskService.stop(act)
-                        act.toast("已选择 F LSPosed；启用模块并重启 SystemUI 后自动生效")
+                        act.toast("已选择 C LSPosed；启用模块并重启 SystemUI 后自动生效")
                         Priv.openLsposed(act)
                         act.recreateLater(400)
                     }
@@ -1434,10 +1441,11 @@ object Pages {
             },
             8f,
         )
+        routeCard.addFull(xposedVersionLine(act), 8f)
         routeCard.addFull(
             act.note(
                 "LSPosed 启用步骤：点「启用」打开 LSPosed 管理器 → 启用「屏下遮罩」模块 → 作用域勾选「系统界面(System UI)」→ 重启 SystemUI 或手机。\n" +
-                    "算法版本：本机 App v$curVer；SystemUI 内模块版本必须一致才算加载成功（不一致请重启 SystemUI / 手机）。",
+                    "LSPosed 管理器点不动：设置里把「界面风格」改为 Material（默认），再关闭防劫持保护；或先关掉遮罩总开关。",
                 C.dim,
             ),
             6f,
@@ -1449,11 +1457,11 @@ object Pages {
             "进阶权限 · 可选（不产生遮罩）",
             "普通用户可忽略；Shizuku / Root / ADB 只负责免手点授权与加强保活。",
         )
-        // ---- C Shizuku ----
+        // ---- D Shizuku ----
         advCard.addFull(
             routeRow(
                 act,
-                tag = "C",
+                tag = "D",
                 title = "Shizuku（免手动授权）",
                 desc = "借 Shizuku 的 shell 身份，自动给 A / B 开权限",
                 status = when {
@@ -1505,11 +1513,11 @@ object Pages {
             8f,
         )
 
-        // ---- D Root ----
+        // ---- E Root ----
         advCard.addFull(
             routeRow(
                 act,
-                tag = "D",
+                tag = "E",
                 title = "Root",
                 desc = "一次配置：权限 + 白名单 + 看门狗脚本",
                 status = if (rootOk) "su 可用" else "没有检测到 root",
@@ -1554,11 +1562,11 @@ object Pages {
             8f,
         )
 
-        // ---- E ADB ----
+        // ---- F ADB ----
         advCard.addFull(
             routeRow(
                 act,
-                tag = "E",
+                tag = "F",
                 title = "ADB 一次性命令",
                 desc = "电脑上粘一次，效果接近 Root（重启不丢）",
                 status = if (secureOk) "已具备 WRITE_SECURE_SETTINGS" else "还没执行过",
@@ -1579,10 +1587,8 @@ object Pages {
                 MaskState.channel == MaskState.CHANNEL_OFF -> "当前：没有遮罩在运行"
                 MaskState.channel == MaskState.CHANNEL_SERVICE && MaskService.running ->
                     "当前：A 路线在跑（悬浮窗层）"
-                MaskState.channel == MaskState.CHANNEL_LSP && MaskState.xposedAlive() && MaskState.xposedStale() ->
-                    "当前：F 路线在跑，但算法版本不一致（SystemUI 模块 v${MaskState.xposedModuleVersion().ifBlank { "未上报" }} ≠ App v${com.udcmask.app.BuildConfig.VERSION_NAME}）· 需重启 SystemUI / 手机加载新算法"
                 MaskState.channel == MaskState.CHANNEL_LSP && MaskState.xposedAlive() ->
-                    "当前：F 路线在跑（LSPosed 模块 · 算法 v${com.udcmask.app.BuildConfig.VERSION_NAME}，与 App 一致）"
+                    "当前：C 路线在跑（LSPosed 模块）"
                 MaskState.channel == MaskState.CHANNEL_LSP ->
                     "当前：已选 LSPosed 通道，但还没收到模块心跳（模块未启用 / 未勾选系统界面 / 未重启 SystemUI）"
 
@@ -1712,6 +1718,8 @@ object Pages {
         active: Boolean,
         action: String?,
         muted: Boolean = false,
+        /** 覆盖左侧状态圆点颜色（null 按 ok/muted 自动取色）；文字配色与 A/B 路线一致 */
+        tone: Int? = null,
         onAction: () -> Unit,
     ): LinearLayout {
         val box = LinearLayout(act).apply {
@@ -1751,6 +1759,7 @@ object Pages {
         }
         val dot = View(act)
         line.addView(dot, LinearLayout.LayoutParams(act.dp(7f), act.dp(7f)))
+        // 与 A/B 路线统一：状态文字保持默认配色，只有圆点按状态着色（tone）
         val text = act.tv("$desc · $status", 11f, if (ok) C.sub else if (muted) C.dim else C.warn)
         text.setLineSpacing(act.dpf(2f), 1f)
         val textLp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -1765,8 +1774,61 @@ object Pages {
         lineLp.marginStart = act.dp(1f)
         box.addView(line, lineLp)
 
-        dot.background = roundRect(if (ok) C.ok else if (muted) C.dim else C.warn, act.dpf(3.5f))
+        dot.background = roundRect(
+            tone ?: if (ok) C.ok else if (muted) C.dim else C.warn,
+            act.dpf(3.5f),
+        )
         return box
+    }
+
+    /**
+     * LSPosed 算法版本状态行：未开启=黄，版本一致=绿，版本不一致=红。
+     * 返回的 TextView 自带随界面刷新更新的绑定（心跳到达 / 超时都会变色）。
+     */
+    private fun xposedVersionLine(act: MainActivity): TextView {
+        val line = TextView(act).apply {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setLineSpacing(act.dpf(2.5f), 1f)
+        }
+        var sig = ""
+        fun apply() {
+            val cur = com.udcmask.app.BuildConfig.VERSION_NAME
+            val alive = MaskState.xposedAlive()
+            val rawMod = MaskState.xposedModuleVersion()
+            val modStamp = MaskState.xposedModuleStamp()
+            val mod = rawMod.ifBlank { "未上报" }
+            val s = "$alive|$rawMod|$modStamp|$cur|${com.udcmask.app.BuildConfig.BUILD_STAMP}"
+            if (s == sig) return
+            sig = s
+            val danger = alive && MaskState.xposedStale()
+            when {
+                !alive -> {
+                    line.text = "算法版本：未开启（模块未上报版本；启用并重启 SystemUI 后生效）"
+                    line.setTextColor(C.warn)
+                }
+                danger && MaskState.xposedVersionMismatch() -> {
+                    val modTxt = if (rawMod.isBlank()) "模块未上报版本（旧版模块）" else "模块 v$mod"
+                    line.text = "算法版本不一致：$modTxt ≠ App v$cur · 请重启 SystemUI / 手机"
+                    line.setTextColor(C.danger)
+                }
+                danger -> {
+                    // 版本号相同但不是同一次构建（同一版本号反复出包，SystemUI 里还是旧代码）
+                    line.text = "算法版本不一致：模块是旧构建（与 App 同为 v$cur 但不是同一次打包）· 请重启 SystemUI / 手机"
+                    line.setTextColor(C.danger)
+                }
+                else -> {
+                    line.text = "算法版本一致：模块 v$mod = App v$cur"
+                    line.setTextColor(C.ok)
+                }
+            }
+            line.setTypeface(
+                if (danger) android.graphics.Typeface.DEFAULT_BOLD
+                else android.graphics.Typeface.DEFAULT,
+            )
+        }
+        apply()
+        act.registerRefresh { apply() }
+        return line
     }
 
     private fun startRoute(act: MainActivity, channel: Int) {
@@ -1966,6 +2028,13 @@ object Pages {
         helpCard.addFull(
             act.button("重新打开首次引导 / 权限说明", primary = false) { act.showOnboarding() },
             6f,
+        )
+        helpCard.addFull(
+            act.note(
+                "LSPosed 管理器开关点不动：设置里把「界面风格」改为 Material（默认），再关闭防劫持保护；或先关掉遮罩总开关。",
+                C.dim,
+            ),
+            8f,
         )
         col.addFull(helpCard, 12f)
 

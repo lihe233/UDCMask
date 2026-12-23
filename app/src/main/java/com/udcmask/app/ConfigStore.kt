@@ -29,10 +29,56 @@ object ConfigStore {
     private const val K_LUX = "lux_readings"
     private const val K_WATCHDOG = "watchdog_wanted"
 
+    /**
+     * 配置镜像备份（放 filesDir）。
+     *
+     * SharedPreferences 一旦出现「文件损坏 / 被系统当成空配置」就会整份丢光，
+     * 表现为重启后直接回到首次引导。这里在每次写配置时顺手镜像一份完整 JSON；
+     * 下次启动若发现主存储是空的（连 first_run_done 都没了）但镜像还在，就自动恢复。
+     * 用户主动「清除本机全部配置」时 filesDir 会被一起清空，不会误恢复。
+     */
+    private const val MIRROR_FILE = "udcmask_config_mirror.json"
+
+    @Volatile
+    private var inited = false
+
+    private lateinit var appCtx: Context
+
     private lateinit var sp: SharedPreferences
 
+    fun isReady(): Boolean = inited
+
+    /** 凭据加密存储（CE）只有用户解锁后才可读写；未解锁时读到的只会是空配置 */
+    private fun storageUnlocked(ctx: Context): Boolean = try {
+        val um = ctx.getSystemService(android.os.UserManager::class.java)
+        um == null || um.isUserUnlocked
+    } catch (_: Throwable) {
+        true
+    }
+
     fun init(ctx: Context) {
-        sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        if (inited) return
+        if (!storageUnlocked(ctx)) return
+        try {
+            sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            appCtx = ctx.applicationContext ?: ctx
+        } catch (_: Throwable) {
+            return
+        }
+        inited = true
+        restoreMirrorIfNeeded()
+    }
+
+    /** 备份范围内的配置统一写入口：写完顺手刷新镜像 */
+    private fun write(block: SharedPreferences.Editor.() -> Unit) {
+        if (!inited) return
+        try {
+            val e = sp.edit()
+            e.block()
+            e.apply()
+        } catch (_: Throwable) {
+        }
+        mirrorBackup()
     }
 
     fun isFirstRun(): Boolean = !sp.getBoolean(K_FIRST_RUN, false)
@@ -51,7 +97,7 @@ object ConfigStore {
     /** 当前运行通道：0=关闭 1=前台服务悬浮窗 2=无障碍悬浮层 */
     var channel: Int
         get() = sp.getInt(K_CHANNEL, 0)
-        set(value) = sp.edit().putInt(K_CHANNEL, value).apply()
+        set(value) = write { putInt(K_CHANNEL, value) }
 
     /** 几何微调可选步长：0.01 / 0.1 / 1 / 10（旧配置里的其它值自动落到最近一档） */
     val nudgeSteps: List<Float> = listOf(0.01f, 0.1f, 1f, 10f)
@@ -62,7 +108,7 @@ object ConfigStore {
             val raw = sp.getFloat(K_STEP, 1f)
             return nudgeSteps.minByOrNull { kotlin.math.abs(it - raw) } ?: 1f
         }
-        set(value) = sp.edit().putFloat(K_STEP, value).apply()
+        set(value) = write { putFloat(K_STEP, value) }
 
     /**
      * 校色精度：校色页「总不透明度 / R/G/B」数值 −/+ 每次推进量，三档 0.01 / 0.1 / 1。
@@ -78,35 +124,33 @@ object ConfigStore {
             val raw = sp.getFloat(K_TUNE_STEP, 0.01f)
             return tuneSteps.minByOrNull { kotlin.math.abs(it - raw) } ?: 0.01f
         }
-        set(value) = sp.edit().putFloat(K_TUNE_STEP, value).apply()
+        set(value) = write { putFloat(K_TUNE_STEP, value) }
 
     var lastPresetId: String
         get() = sp.getString(K_PRESET, "") ?: ""
-        set(value) {
-            sp.edit().putString(K_PRESET, value).apply()
-        }
+        set(value) = write { putString(K_PRESET, value) }
 
     /** 关掉常驻通知：服务仍然跑，但不再挂一条通知（前台服务会降级成普通服务） */
     var hideNotification: Boolean
         get() = sp.getBoolean(K_HIDE_NOTIF, false)
-        set(value) = sp.edit().putBoolean(K_HIDE_NOTIF, value).apply()
+        set(value) = write { putBoolean(K_HIDE_NOTIF, value) }
 
     /** 真实内容自动跟随：无障碍低频截屏取框外底色，默认关（耗电 + FLAG_SECURE 会失败） */
     var autoSampleScreen: Boolean
         get() = sp.getBoolean(K_AUTO_SAMPLE, false)
-        set(value) = sp.edit().putBoolean(K_AUTO_SAMPLE, value).apply()
+        set(value) = write { putBoolean(K_AUTO_SAMPLE, value) }
 
     // ---- 实时取色精算的采样频率（按时间间隔）----
 
     /** 采样间隔毫秒（≥1，默认 1800，不设人工上限）；实际下一帧会等上一帧计算生效后再排 */
     var sampleIntervalMs: Int
         get() = sp.getInt(K_SAMPLE_INTERVAL, 1800).coerceAtLeast(1)
-        set(value) = sp.edit().putInt(K_SAMPLE_INTERVAL, value.coerceAtLeast(1)).apply()
+        set(value) = write { putInt(K_SAMPLE_INTERVAL, value.coerceAtLeast(1)) }
 
     /** 画面静止时是否自动把采样间隔放慢（×1 → ×2 → ×4）省电，默认开 */
     var sampleAdaptive: Boolean
         get() = sp.getBoolean(K_SAMPLE_ADAPTIVE, true)
-        set(value) = sp.edit().putBoolean(K_SAMPLE_ADAPTIVE, value).apply()
+        set(value) = write { putBoolean(K_SAMPLE_ADAPTIVE, value) }
 
     /** 用户设置的基础采样间隔（ms，按时间；静止自动放慢在服务层另乘倍率） */
     fun sampleBaseIntervalMs(): Long = sampleIntervalMs.toLong().coerceAtLeast(1L)
@@ -127,12 +171,12 @@ object ConfigStore {
      */
     var brightnessFollow: Boolean
         get() = sp.getBoolean(K_FOLLOW, true)
-        set(value) = sp.edit().putBoolean(K_FOLLOW, value).apply()
+        set(value) = write { putBoolean(K_FOLLOW, value) }
 
     /** 用户是否启用过保活守护脚本（总开关关掉时暂停脚本，再打开时按这个标记自动装回） */
     var watchdogWanted: Boolean
         get() = sp.getBoolean(K_WATCHDOG, false)
-        set(value) = sp.edit().putBoolean(K_WATCHDOG, value).apply()
+        set(value) = write { putBoolean(K_WATCHDOG, value) }
 
     /**
      * 摄像头测光记录：(系统亮度, 相对照度)。
@@ -163,7 +207,7 @@ object ConfigStore {
             val txt = value.takeLast(32).joinToString(",") { (b, l) ->
                 String.format(java.util.Locale.US, "%.4f:%.5f", b, l)
             }
-            sp.edit().putString(K_LUX, txt).apply()
+            write { putString(K_LUX, txt) }
         }
 
     /**
@@ -178,9 +222,9 @@ object ConfigStore {
                 org.json.JSONArray()
             },
         )
-        set(value) = sp.edit()
-            .putString(K_CALIB_SAMPLES, CalibSample.toJsonArray(value.takeLast(64)).toString())
-            .apply()
+        set(value) = write {
+            putString(K_CALIB_SAMPLES, CalibSample.toJsonArray(value.takeLast(64)).toString())
+        }
 
     // ------------------------------------------------------------------
     // 备份 / 导入（只包含用户配置与设置，不含引导完成态等本机状态）
@@ -324,7 +368,9 @@ object ConfigStore {
                 is Boolean -> e.putBoolean(k, v)
             }
         }
-        return if (e.commit()) null else "写入本机配置失败"
+        if (!e.commit()) return "写入本机配置失败"
+        mirrorBackup()
+        return null
     }
 
     /**
@@ -373,7 +419,66 @@ object ConfigStore {
 
     fun saveConfig(landscape: Boolean, cfg: MaskConfig) {
         val key = if (landscape) K_LANDSCAPE else K_PORTRAIT
-        sp.edit().putString(key, cfg.toJson()).apply()
+        write { putString(key, cfg.toJson()) }
+    }
+
+    /**
+     * 刷新配置镜像备份（filesDir 下的完整 JSON，写临时文件后原子改名）。
+     *
+     * 只在这里做一次全量导出，开销是几 KB 的顺序写；配置持久化本身已按 260ms 防抖，
+     * 不会在拖动时每帧落盘。
+     */
+    private fun mirrorBackup() {
+        if (!inited || !::appCtx.isInitialized) return
+        try {
+            val dir = appCtx.filesDir ?: return
+            val json = exportBackupJson()
+            val tmp = java.io.File(dir, "$MIRROR_FILE.tmp")
+            val dst = java.io.File(dir, MIRROR_FILE)
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(json.toByteArray(Charsets.UTF_8))
+                out.flush()
+                try {
+                    out.fd.sync()
+                } catch (_: Throwable) {
+                }
+            }
+            // 同目录 rename 在 POSIX 上原子覆盖目标文件
+            if (!tmp.renameTo(dst)) {
+                dst.delete()
+                if (!tmp.renameTo(dst)) {
+                    tmp.delete()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * 主 SharedPreferences 看起来是空的（连 first_run_done 都没有）但镜像还在时，
+     * 说明配置被异常清过（存储未解锁误读成空 / 文件损坏），用镜像把配置找回来，
+     * 并把引导完成态一并置为完成，避免把老用户当成首次安装重新引导。
+     */
+    private fun restoreMirrorIfNeeded() {
+        try {
+            if (sp.getBoolean(K_FIRST_RUN, false)) return
+            if (!::appCtx.isInitialized) return
+            val f = java.io.File(appCtx.filesDir, MIRROR_FILE)
+            if (!f.exists()) return
+            val text = try {
+                f.readText()
+            } catch (_: Throwable) {
+                return
+            }
+            if (text.isBlank()) return
+            if (importBackupJson(text) == null) {
+                sp.edit()
+                    .putBoolean(K_FIRST_RUN, true)
+                    .putBoolean(K_ONBOARDING, true)
+                    .commit()
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     /**
@@ -390,7 +495,7 @@ object ConfigStore {
         return try {
             val c = MaskConfig.fromJson(raw)
             if (c.enabled) return false
-            sp.edit().putString(key, c.copy(enabled = true).toJson()).apply()
+            write { putString(key, c.copy(enabled = true).toJson()) }
             true
         } catch (t: Throwable) {
             false

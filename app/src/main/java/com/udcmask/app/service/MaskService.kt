@@ -27,7 +27,14 @@ class MaskService : Service() {
     private var window: MaskWindow? = null
     private var foregroundStarted = false
 
-    private val listener: (MaskConfig) -> Unit = { syncVisibility() }
+    /** 当前这条常驻通知是按哪个通道生成的；通道热切换后据此重建，避免文案停在旧通道 */
+    @Volatile
+    private var notifiedChannel: Int = Int.MIN_VALUE
+
+    private val listener: (MaskConfig) -> Unit = {
+        syncVisibility()
+        syncNotification()
+    }
 
     /**
      * 无障碍通道的快速自愈：只要本服务（前台常驻）还活着，就每 12 秒检查一次
@@ -53,6 +60,12 @@ class MaskService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // 存储未解锁/未初始化时不能启动：MaskState 会是默认值，拿它去画会出错，写回还会覆盖配置
+        val app = application as? com.udcmask.app.App
+        if (app != null && !app.ensureInitialized()) {
+            stopSelf()
+            return
+        }
         running = true
         startAsForeground()
         applyNotificationVisibility()
@@ -66,6 +79,17 @@ class MaskService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val app = application as? com.udcmask.app.App
+        if (app != null && !app.ensureInitialized()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // onCreate 因未初始化提前 stopSelf 时 running 仍为 false：此时即便这一瞬已解锁，
+        // 也不能继续走 startForeground（listener / 窗口 / 看门狗都没挂上，会变成半死服务）
+        if (!running) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             NotificationHelper.ACTION_STOP -> {
                 MaskState.setChannel(MaskState.CHANNEL_OFF)
@@ -189,9 +213,30 @@ class MaskService : Service() {
         }
     }
 
+    /**
+     * 通道热切换（A↔B↔F）后重建常驻通知。
+     *
+     * 通知文案在 [startAsForeground] 里按当时的 MaskState.channel 生成一次；之后在界面里
+     * 直接切通道时服务并没有重启，以前就没人再重建通知，通知栏便一直停在旧通道文案上。
+     * 这里只在通道真的变了时才用同一个 NOTIF_ID notify 一次（更新内容，不会多出一条）。
+     */
+    private fun syncNotification() {
+        val ch = MaskState.channel
+        if (ch == notifiedChannel) return
+        notifiedChannel = ch
+        if (!foregroundStarted) return
+        if (com.udcmask.app.ConfigStore.hideNotification) return
+        try {
+            getSystemService(android.app.NotificationManager::class.java)
+                ?.notify(NotificationHelper.NOTIF_ID, NotificationHelper.build(this, ch))
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun startAsForeground() {
         try {
-            val notif = NotificationHelper.build(this, MaskState.channel)
+            val ch = MaskState.channel
+            val notif = NotificationHelper.build(this, ch)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
                     NotificationHelper.NOTIF_ID,
@@ -201,6 +246,7 @@ class MaskService : Service() {
             } else {
                 startForeground(NotificationHelper.NOTIF_ID, notif)
             }
+            notifiedChannel = ch
             foregroundStarted = true
         } catch (t: Throwable) {
             foregroundStarted = false

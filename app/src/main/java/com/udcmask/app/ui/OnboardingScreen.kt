@@ -19,7 +19,7 @@ import com.udcmask.app.priv.ShizukuBridge
  * 首次启动引导（只在 ConfigStore.onboardingDone == false 时由 MainActivity 自动挂上）。
  *
  * 三步：
- *   ① 权限方案：讲清楚哪条是必需（A 悬浮窗 / B 无障碍 / F LSPosed 三选一）、
+ *   ① 权限方案：讲清楚哪条是必需（A 悬浮窗 / B 无障碍 / C LSPosed 三选一）、
  *      哪些是可选、每一项的权限等级 / 开了有什么影响 / 不开有什么损失，并可直接跳去授权；
  *   ② 使用方法：校色 → 生成曲线 → 对准位置 → 开始运行，加界面地图与行为说明；
  *   ③ 确认并开始：实时展示所选路线的权限就绪状态，完成后按就绪情况启用遮罩。
@@ -200,9 +200,9 @@ class OnboardingScreen(
         val ready = when (ch) {
             MaskState.CHANNEL_SERVICE -> Priv.hasOverlay(act)
             MaskState.CHANNEL_ACCESSIBILITY -> Priv.accessibilityEnabled(act)
-            MaskState.CHANNEL_LSP -> (Priv.isPackageInstalled(act, "org.lsposed.manager") ||
-                Priv.isPackageInstalled(act, "org.lsposed.lspatch")) &&
-                MaskState.xposedAlive() && !MaskState.xposedStale()
+            // 收到模块心跳就是模块已装且已生效的实证，不再额外要求 org.lsposed.manager
+            // （LSPatch / 改名版管理器下包名不同）
+            MaskState.CHANNEL_LSP -> MaskState.xposedAlive() && !MaskState.xposedStale()
             else -> false
         }
         if (ready) {
@@ -210,11 +210,16 @@ class OnboardingScreen(
             if (!MaskState.config.enabled) MaskState.edit { it.enabled = true }
             when (ch) {
                 MaskState.CHANNEL_SERVICE -> com.udcmask.app.service.MaskService.start(act)
-                MaskState.CHANNEL_ACCESSIBILITY ->
+                MaskState.CHANNEL_ACCESSIBILITY -> {
+                    // 和运行页 B 路线一致：前台服务负责通知 + 12 秒自愈 + 闹钟看门狗
+                    com.udcmask.app.service.MaskService.start(act)
                     // 已连上就别再强制重绑：会先关无障碍再开，把正在工作的服务断一下
                     if (!com.udcmask.app.service.MaskAccessibilityService.isRunning()) {
                         com.udcmask.app.service.PrivilegeBridge.reviveAccessibilityAsync(act)
                     }
+                }
+                // C 通道由 SystemUI 自绘，不保留前台服务（避免多出通知和闹钟）
+                MaskState.CHANNEL_LSP -> com.udcmask.app.service.MaskService.stop(act)
             }
             act.toast("已按「${routeShortName(ch)}」开始运行，可随时在「运行」页调整")
         } else {
@@ -379,19 +384,23 @@ class OnboardingScreen(
         )
         val lspInstalled = Priv.isPackageInstalled(act, "org.lsposed.manager") ||
             Priv.isPackageInstalled(act, "org.lsposed.lspatch")
-        val lspReady = lspInstalled && MaskState.xposedAlive() && !MaskState.xposedStale()
+        // 心跳已经是「模块已加载且挂上窗口」的实证，不再要求必须能查到管理器包名
+        val lspReady = MaskState.xposedAlive() && !MaskState.xposedStale()
         must.addFull(
             routeOption(
-                tag = "F",
+                tag = "C",
                 title = "LSPosed 通道",
                 badges = listOf("进阶" to "advanced", "需 LSPosed" to "advanced", "遮罩权限" to "must"),
                 desc = "进阶权限：需 Root + LSPosed，在作用域勾选「系统界面」并重启 SystemUI。画进系统层，最不易被清理。",
                 ready = lspReady,
                 readyText = if (lspReady) "已生效 · 算法 v${com.udcmask.app.BuildConfig.VERSION_NAME}" else "模块未激活",
                 missText = when {
-                    !lspInstalled -> "未安装 LSPosed 管理端"
-                    MaskState.xposedAlive() && MaskState.xposedStale() ->
+                    MaskState.xposedAlive() && MaskState.xposedStale() &&
+                        MaskState.xposedVersionMismatch() ->
                         "算法版本不一致：SystemUI 内 v${MaskState.xposedModuleVersion().ifBlank { "未上报" }} ≠ App v${com.udcmask.app.BuildConfig.VERSION_NAME} · 需重启 SystemUI"
+                    MaskState.xposedAlive() && MaskState.xposedStale() ->
+                        "模块是旧构建（与 App 同版本号但不是同一次打包）· 需重启 SystemUI"
+                    !lspInstalled -> "未安装 LSPosed 管理端"
                     else -> "未收到模块心跳 · 请在 LSPosed 里启用本模块并重启"
                 },
                 actionLabel = if (lspReady) "已启用" else "启用",
@@ -529,7 +538,7 @@ class OnboardingScreen(
                             }
                         }
                     } else {
-                        act.toast("请先安装并启动 Shizuku，再回来授权；也可以在「运行 → 路线 C」里一键配置")
+                        act.toast("请先安装并启动 Shizuku，再回来授权；也可以在「运行 → 路线 D」里一键配置")
                     }
                 },
             ),
@@ -560,7 +569,7 @@ class OnboardingScreen(
             ),
         )
         adv.addFull(act.divider())
-        // ADB：与「运行 → 进阶权限 · E」同一条路线，引导页不能漏
+        // ADB：与「运行 → 进阶权限 · F」同一条路线，引导页不能漏
         val secureOk = Priv.hasSecureWrite(act)
         adv.addFull(
             optionalRow(
@@ -576,7 +585,7 @@ class OnboardingScreen(
         content.addView(adv)
     }
 
-    /** ADB 命令弹窗：与「运行」页 E 路线同一份命令，可整段复制 */
+    /** ADB 命令弹窗：与「运行」页 F 路线同一份命令，可整段复制 */
     private fun showAdbDialog() {
         if (act.isFinishing || act.isDestroyed) return
         val text = Priv.adbCommandText()
@@ -767,7 +776,7 @@ class OnboardingScreen(
             paragraph(
                 "1. 套机位模板，或点「打开取景测量」用前置相机量出黑块。\n" +
                     "2. 用方向键 / 步长微调；需要柔和边缘就加 1~3px 羽化。\n" +
-                    "3. 到「运行」页打开总开关，选 A / B / F 任一通道启用。",
+                    "3. 到「运行」页打开总开关，选 A / B / C 任一通道启用。",
                 C.text, 12f,
             ),
             4f,
@@ -799,9 +808,7 @@ class OnboardingScreen(
         val routeReady = when (route) {
             MaskState.CHANNEL_SERVICE -> Priv.hasOverlay(act)
             MaskState.CHANNEL_ACCESSIBILITY -> Priv.accessibilityEnabled(act)
-            MaskState.CHANNEL_LSP -> (Priv.isPackageInstalled(act, "org.lsposed.manager") ||
-                Priv.isPackageInstalled(act, "org.lsposed.lspatch")) &&
-                MaskState.xposedAlive() && !MaskState.xposedStale()
+            MaskState.CHANNEL_LSP -> MaskState.xposedAlive() && !MaskState.xposedStale()
             else -> false
         }
         val sum = card(
@@ -971,14 +978,14 @@ class OnboardingScreen(
     private fun routeTitle(ch: Int): String = when (ch) {
         MaskState.CHANNEL_SERVICE -> "A · 悬浮窗 + 前台服务"
         MaskState.CHANNEL_ACCESSIBILITY -> "B · 无障碍服务"
-        MaskState.CHANNEL_LSP -> "F · LSPosed（SystemUI）"
+        MaskState.CHANNEL_LSP -> "C · LSPosed（SystemUI）"
         else -> "未选择"
     }
 
     private fun routeShortName(ch: Int): String = when (ch) {
         MaskState.CHANNEL_SERVICE -> "A 悬浮窗"
         MaskState.CHANNEL_ACCESSIBILITY -> "B 无障碍"
-        MaskState.CHANNEL_LSP -> "F LSPosed"
+        MaskState.CHANNEL_LSP -> "C LSPosed"
         else -> "无"
     }
 }

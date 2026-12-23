@@ -17,6 +17,8 @@ import com.udcmask.app.MaskState
 class WatchdogReceiver : BroadcastReceiver() {
 
     override fun onReceive(ctx: Context, intent: Intent) {
+        val app = ctx.applicationContext as? com.udcmask.app.App
+        if (app != null && !app.ensureInitialized()) return
         val ch = MaskState.channel
         // 用户主动停了 / 选了 LSPosed 通道（不需要前台服务）/ 总开关关着：不要再唤醒
         if (ch == MaskState.CHANNEL_OFF || ch == MaskState.CHANNEL_LSP || !MaskState.config.enabled) {

@@ -18,6 +18,9 @@ class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(ctx: Context, intent: Intent?) {
         val action = intent?.action ?: return
+        // 存储未解锁/未初始化时直接返回，绝不拿默认值去覆盖配置
+        val app = ctx.applicationContext as? com.udcmask.app.App
+        if (app != null && !app.ensureInitialized()) return
         val ch = MaskState.channel
         // LSPosed 通道由 SystemUI 里的模块自己恢复，不需要拉起前台服务；
         // 总开关关着也不偷偷启动。
